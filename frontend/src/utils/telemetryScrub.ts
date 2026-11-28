@@ -1,10 +1,16 @@
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { scan } from "./scrubMarker";
+import { markerAt } from "./scrubMarker";
 
 // #region 脱敏契约
 /** 游标字段编码排序键或用户搜索词，按业务规则脱敏（用户自由输入不适用标记约定） */
 const CURSOR_FIELDS = new Set(["after", "sortKey", "query"]);
+
+/** 服务端签名器定义的图片访问 URL 前缀 */
+const IMAGE_URL_PREFIX = "/image/";
+
+/** 相对路径逐段转义后的字形：URL 路径字符与 %XX 转义，不含空白与 ? */
+const IMAGE_PATH_GLYPHS = /^[A-Za-z0-9\-._~$&+:=@%/]+$/;
 
 export interface ScrubbableEvent {
   message?: string;
@@ -52,10 +58,64 @@ export function scrubId(value: string, salt: string, prefix: string): string {
   return prefix + pseudonymize(value, salt);
 }
 
-/** 只替换服务端定义的标记区间；标记外的栈帧、URL 路径与数值逐字保留 */
-function scrubString(value: string, salt: string): string {
-  return scan(value, (data) => `!${pseudonymize(data, salt)}`);
+// #region 字符串脱敏扫描
+interface ImageURLFragment {
+  /** 相对路径起点，其前的 /image/ 前缀与签名段逐字保留 */
+  relStart: number;
+  /** 转义后的相对路径字形，作为伪标识输入 */
+  relPath: string;
+  /** 查询串起点，从此处继续扫描 */
+  queryStart: number;
 }
+
+/**
+ * 从 index 处识别图片 URL：/image/<sig>/<relPath>?<params>。
+ * 签名段不含 / 与 ?；相对路径逐段转义，因此首个字面 ? 即查询串起点。
+ */
+function imageURLAt(value: string, index: number): ImageURLFragment | undefined {
+  if (!value.startsWith(IMAGE_URL_PREFIX, index)) return undefined;
+  const sigStart = index + IMAGE_URL_PREFIX.length;
+  const sigEnd = value.indexOf("/", sigStart);
+  if (sigEnd < 0 || sigEnd === sigStart) return undefined;
+  if (value.slice(sigStart, sigEnd).includes("?")) return undefined;
+  const relStart = sigEnd + 1;
+  const queryStart = value.indexOf("?", relStart);
+  if (queryStart < 0 || queryStart === relStart) return undefined;
+  const relPath = value.slice(relStart, queryStart);
+  // 转义后的路径不会跨越空白等普通文本，避免把后续无关文本的 ? 误当查询起点
+  if (!IMAGE_PATH_GLYPHS.test(relPath)) return undefined;
+  return { relStart, relPath, queryStart };
+}
+
+/**
+ * 单趟扫描字符串：标记区间与图片 URL 的相对路径各自整体替换，插入的伪标识不再被另一规则改写；
+ * 其余字符（含 URL 前缀、签名、查询串、栈帧与数值）逐字保留。
+ */
+function scrubString(value: string, salt: string): string {
+  const repl = (data: string) => `!${pseudonymize(data, salt)}`;
+  let result = "";
+  let index = 0;
+  while (index < value.length) {
+    // 标记优先：标记内部即使含有 URL 字形也整体脱敏，不再按 URL 规则二次切分
+    const marker = markerAt(value, index);
+    if (marker) {
+      result += repl(marker.data);
+      index = marker.end;
+      continue;
+    }
+    const image = imageURLAt(value, index);
+    if (image) {
+      result += value.slice(index, image.relStart) + repl(image.relPath);
+      // 查询串逐字保留，从 ? 继续扫描，后续片段仍按各自规则处理
+      index = image.queryStart;
+      continue;
+    }
+    result += value[index];
+    index += 1;
+  }
+  return result;
+}
+// #endregion
 
 function scrubRecord(data: Record<string, unknown>, salt: string): Record<string, unknown> {
   const result: Record<string, unknown> = {};
@@ -102,8 +162,8 @@ function scrubStringList(values: string[] | undefined, salt: string): string[] |
 }
 
 /**
- * 发送前统一脱敏：服务端定义的标记区间用同一盐替换为 !<hash>，盐写进 extra 供有本地目录的用户还原；
- * 其余一切内容原样保留，不清空面包屑。
+ * 发送前统一脱敏：服务端定义的标记区间与图片 URL 的相对路径段用同一盐替换为 !<hash>，
+ * 盐写进 extra 供有本地目录的用户还原；图片 URL 的路由前缀、签名与查询串以及其余一切内容原样保留。
  */
 export function scrubEvent<T extends ScrubbableEvent>(event: T, salt: string): T {
   return {

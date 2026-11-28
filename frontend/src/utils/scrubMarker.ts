@@ -43,29 +43,37 @@ export function unwrap(value: string): string | undefined {
   return value.slice(4, value.length - DIGIT_COUNT);
 }
 
+/**
+ * 从 index 处读取一个完整标记区间。返回数据与区间后的位置；
+ * 调用者可借此与其它字符串规则在同一趟扫描中按位置交替处理。
+ */
+export function markerAt(value: string, index: number): { data: string; end: number } | undefined {
+  if (
+    value[index] !== "!" ||
+    index + 4 > value.length ||
+    !isDigits(value.slice(index + 1, index + 4))
+  ) {
+    return undefined;
+  }
+  const closing = reverseDigits(value.slice(index + 1, index + 4));
+  const relative = value.indexOf(closing, index + 4);
+  if (relative < 0) return undefined;
+  return { data: value.slice(index + 4, relative), end: relative + DIGIT_COUNT };
+}
+
 /** 扫描任意字符串，只把标记区间交给 repl 替换，区间外逐字保留 */
 export function scan(value: string, repl: (data: string) => string): string {
   let result = "";
   let index = 0;
   while (index < value.length) {
-    if (
-      value[index] !== "!" ||
-      index + 4 > value.length ||
-      !isDigits(value.slice(index + 1, index + 4))
-    ) {
+    const marker = markerAt(value, index);
+    if (!marker) {
       result += value[index];
       index += 1;
       continue;
     }
-    const closing = reverseDigits(value.slice(index + 1, index + 4));
-    const relative = value.indexOf(closing, index + 4);
-    if (relative < 0) {
-      result += value[index];
-      index += 1;
-      continue;
-    }
-    result += repl(value.slice(index + 4, relative));
-    index = relative + DIGIT_COUNT;
+    result += repl(marker.data);
+    index = marker.end;
   }
   return result;
 }

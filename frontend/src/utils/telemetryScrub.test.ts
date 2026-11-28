@@ -153,4 +153,155 @@ describe("发送前脱敏", () => {
     expect(newSalt()).toMatch(/^[0-9a-f]{32}$/);
     expect(newSalt()).not.toBe(newSalt());
   });
+
+  test("图片请求面包屑只遮盖相对路径，保留路由与查询串", () => {
+    const sig = "YmFzZTY0dXJsLXNhZmUtc2lnbmF0dXJlLXZhbHVl";
+    const relPath = "subdir/%E9%A3%8E%E6%99%AF/a%20b.png";
+    const query = "t=1700000000&s=12345&w=256&raw";
+    const url = `/image/${sig}/${relPath}?${query}`;
+    const expected = `/image/${sig}/!${pseudonymize(relPath, SALT)}?${query}`;
+
+    const result = scrubEvent(
+      {
+        breadcrumbs: [
+          { message: `GET ${url}`, data: { url: `http://<host>${url}` } },
+          { message: `HEAD ${url}`, data: { url: `http://<host>${url}` } },
+        ],
+      },
+      SALT,
+    );
+
+    expect(result.breadcrumbs?.[0]?.message).toBe(`GET ${expected}`);
+    expect(result.breadcrumbs?.[0]?.data?.url).toBe(`http://<host>${expected}`);
+    expect(result.breadcrumbs?.[1]?.message).toBe(`HEAD ${expected}`);
+    expect(result.breadcrumbs?.[1]?.data?.url).toBe(`http://<host>${expected}`);
+  });
+
+  test("图片 URL 在任意字符串位置按同一规则遮盖", () => {
+    const sig = "c2lnbmF0dXJlLXZhbHVl";
+    const relPath = "%E7%A7%81%E5%AF%86%E7%9B%AE%E5%BD%95/%E7%85%A7%E7%89%87.png";
+    const url = `/image/${sig}/${relPath}?w=256&raw`;
+    const expected = `/image/${sig}/!${pseudonymize(relPath, SALT)}?w=256&raw`;
+
+    const result = scrubEvent(
+      {
+        message: `加载失败 ${url}`,
+        request: { url: `https://<host>${url}` },
+        exception: {
+          values: [
+            {
+              type: "Error",
+              value: `fetch ${url} failed`,
+              stacktrace: {
+                frames: [
+                  {
+                    filename: url,
+                    function: "loadImage",
+                    context_line: `src = "${url}";`,
+                    pre_context: [url],
+                    post_context: [`retry(${url})`],
+                    lineno: 42,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        extra: { nested: { url }, list: [url, { url }] },
+        tags: { url },
+        contexts: { page: { url } },
+      },
+      SALT,
+    );
+
+    const frame = result.exception?.values?.[0]?.stacktrace?.frames?.[0];
+
+    expect(result.message).toBe(`加载失败 ${expected}`);
+    expect(result.request?.url).toBe(`https://<host>${expected}`);
+    expect(result.exception?.values?.[0]?.value).toBe(`fetch ${expected} failed`);
+    expect(frame?.filename).toBe(expected);
+    expect(frame?.function).toBe("loadImage");
+    expect(frame?.context_line).toBe(`src = "${expected}";`);
+    expect(frame?.pre_context).toEqual([expected]);
+    expect(frame?.post_context).toEqual([`retry(${expected})`]);
+    expect(frame?.lineno).toBe(42);
+    expect(result.extra?.nested).toEqual({ url: expected });
+    expect(result.extra?.list).toEqual([expected, { url: expected }]);
+    expect(result.tags).toEqual({ url: expected });
+    expect(result.contexts).toEqual({ page: { url: expected } });
+  });
+
+  test("非图片 URL 逐字保留，标记区间与图片规则共存", () => {
+    const sig = "c2lnbmF0dXJl";
+    const relPath = "%E9%A3%8E%E6%99%AF/a.png";
+    const secret = "私密/目录";
+    const plain = [
+      "/session/abc?dir=dir%3Aabc",
+      `/image/${sig}/no-query`,
+      `/image//a.png?w=1`,
+      `/image/${sig}/?w=1`,
+      `/image/${sig}?x=1/a.png`,
+    ];
+    const imageURL = `/image/${sig}/${relPath}?w=256`;
+
+    const result = scrubEvent(
+      {
+        message: `${wrap(secret)} ${imageURL} ${plain.join(" ")}`,
+        extra: { relPath: wrap(secret), urls: plain },
+      },
+      SALT,
+    );
+
+    expect(result.message).toBe(
+      `!${pseudonymize(secret, SALT)} /image/${sig}/!${pseudonymize(relPath, SALT)}?w=256 ${plain.join(" ")}`,
+    );
+    expect(result.extra?.relPath).toBe(`!${pseudonymize(secret, SALT)}`);
+    expect(result.extra?.urls).toEqual(plain);
+  });
+
+  test("同一事件相同相对路径得到相同伪标识，不同盐得到不同伪标识", () => {
+    const sig = "c2lnbmF0dXJl";
+    const relPath = "private/a%20b.png";
+    const first = `/image/${sig}/${relPath}?w=256`;
+    const second = `/image/${sig}/${relPath}?w=512`;
+    const third = `/image/${sig}/private/c.png?w=256`;
+
+    const once = scrubEvent(
+      { message: `${first} ${second} ${third}`, extra: { first, second } },
+      SALT,
+    );
+    const twice = scrubEvent({ message: `${first} ${second}` }, "ffeeddccbbaa99887766554433221100");
+    const hash = pseudonymize(relPath, SALT);
+
+    expect(once.message).toBe(
+      `/image/${sig}/!${hash}?w=256 /image/${sig}/!${hash}?w=512 ` +
+        `/image/${sig}/!${pseudonymize("private/c.png", SALT)}?w=256`,
+    );
+    expect(once.extra?.first).toBe(`/image/${sig}/!${hash}?w=256`);
+    expect(once.extra?.second).toBe(`/image/${sig}/!${hash}?w=512`);
+    expect(twice.message).not.toBe(`/image/${sig}/!${hash}?w=256 /image/${sig}/!${hash}?w=512`);
+  });
+
+  test("已遮盖的相对路径不会被标记扫描器二次改写", () => {
+    const sig = "c2lnbmF0dXJl";
+    // 找一个伪标识以三位数字开头的路径，使插入的 !<hash> 形状上恰好像标记起点
+    let relPath: string | undefined;
+    let hash = "";
+    for (let i = 0; i < 1000; i += 1) {
+      const candidate = `probe-${i}.png`;
+      const candidateHash = pseudonymize(candidate, SALT);
+      if (/^\d{3}/.test(candidateHash)) {
+        relPath = candidate;
+        hash = candidateHash;
+        break;
+      }
+    }
+    expect(relPath).toBeDefined();
+    const closing = hash.slice(0, 3).split("").toReversed().join("");
+    const url = `/image/${sig}/${relPath}?w=1`;
+
+    const result = scrubEvent({ message: `${url} 后缀 ${closing}` }, SALT);
+
+    expect(result.message).toBe(`/image/${sig}/!${hash}?w=1 后缀 ${closing}`);
+  });
 });
