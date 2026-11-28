@@ -6,6 +6,7 @@ import (
 	"main/internal/domain/metadata"
 	"main/internal/domain/relpath"
 	"main/internal/scalar"
+	"main/internal/shared/scrubmarker"
 	"strings"
 	"time"
 )
@@ -111,9 +112,9 @@ func (i *Image) Height() int {
 
 // #region ID编码与解码
 
-// encodeID 将图片根相对路径和修改时间转换为明文格式的 ID
+// encodeID 将图片根相对路径和修改时间转换为 ID；仅路径段带需脱敏标记，修改时间原样保留
 func encodeID(relPath relpath.Path, modTime time.Time) scalar.ID {
-	return scalar.ToID(fmt.Sprintf("img:%d:%s", modTime.UnixNano(), relPath.String()))
+	return scalar.ToID(fmt.Sprintf("img:%d:%s", modTime.UnixNano(), scrubmarker.Wrap(relPath.String())))
 }
 
 // decodeID 解析明文格式的 ID 并还原为图片的根相对路径和期望修改时间。
@@ -128,6 +129,9 @@ func decodeID(rootDir string, id scalar.ID) (relpath.Path, time.Time, error) {
 		return relpath.Path{}, time.Time{}, errors.New("invalid image id components")
 	}
 	nanoStr, relStr := parts[0], parts[1]
+	if data, ok := scrubmarker.Unwrap(relStr); ok {
+		relStr = data
+	}
 	var nano int64
 	if _, err := fmt.Sscanf(nanoStr, "%d", &nano); err != nil {
 		return relpath.Path{}, time.Time{}, fmt.Errorf("invalid image id timestamp: %w", err)

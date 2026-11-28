@@ -4,6 +4,7 @@ import (
 	"main/internal/apperror"
 	"main/internal/domain/relpath"
 	"main/internal/scalar"
+	"main/internal/shared/scrubmarker"
 	"strings"
 )
 
@@ -15,7 +16,7 @@ func encodeID(relPath relpath.Path) scalar.ID {
 	if raw == "" {
 		raw = "."
 	}
-	return scalar.ToID(idPrefix + raw)
+	return scalar.ToID(idPrefix + scrubmarker.Wrap(raw))
 }
 
 // decodeID 从目录 ID 中提取根相对路径。
@@ -29,7 +30,11 @@ func decodeID(rootDir string, id scalar.ID) (relpath.Path, error) {
 		return relpath.Path{}, apperror.New("INVALID_DIRECTORY_ID", "invalid directory ID format", "目录 ID 格式无效")
 	}
 
-	rel, err := relpath.New(rootDir, strings.TrimPrefix(idStr, idPrefix))
+	payload := strings.TrimPrefix(idStr, idPrefix)
+	if data, ok := scrubmarker.Unwrap(payload); ok {
+		payload = data
+	}
+	rel, err := relpath.New(rootDir, payload)
 	if err != nil {
 		return relpath.Path{}, apperror.New("INVALID_DIRECTORY_ID", "invalid directory ID path", "目录 ID 中的路径无效")
 	}

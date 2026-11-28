@@ -3,6 +3,7 @@ import type { App } from "vue";
 import { CombinedGraphQLErrors, LinkError } from "@apollo/client/errors";
 import { isDirectoryPageWaitCancelled } from "@/utils/directoryPageWaitCancelled";
 import type { SessionFragment } from "@/graphql/generated";
+import { wrap } from "./scrubMarker";
 import { newSalt, scrubEvent } from "./telemetryScrub";
 
 // #region 埋点契约
@@ -87,7 +88,8 @@ export function sessionNavigationContext(session: SessionFragment): Partial<Navi
   return {
     sessionId: session.id,
     directoryId: session.directory.id,
-    directoryRelPath: session.directory.relPath,
+    // 相对路径由服务端定义，在埋点源头包装；脱敏器只识别标记，无需知道字段名
+    directoryRelPath: wrap(session.directory.relPath),
     statsSnapshot: stats
       ? {
           totalCount: stats.totalCount,

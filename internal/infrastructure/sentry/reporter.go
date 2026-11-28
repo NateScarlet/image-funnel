@@ -131,7 +131,8 @@ func buildEvent(event domsentry.Event, version string) ([]byte, string, error) {
 				"stacktrace": map[string]any{"frames": stackFrames(event.Stack)},
 			}},
 		},
-		"sdk": map[string]any{"name": "image-funnel-server", "version": version},
+		"sdk":   map[string]any{"name": "image-funnel-server", "version": version},
+		"extra": map[string]any{"scrubSalt": salt},
 	}
 
 	data, err := json.Marshal(scrubValue(decoded, salt))

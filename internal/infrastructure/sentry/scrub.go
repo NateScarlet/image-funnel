@@ -7,15 +7,13 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strings"
+
+	"main/internal/shared/scrubmarker"
 )
 
 // #region 脱敏
 
 var (
-	// 领域 ID 在消息里以带前缀的形式出现，换前缀 pseudonymize 后仍可分类比对
-	idPattern = regexp.MustCompile(`(dir:[^\s"'<>]+|img:\d+:[^\s"'<>]+)`)
-	// 裸路径（含 Windows 盘符与反斜杠）不能原样离开进程
-	pathPattern = regexp.MustCompile(`[^\s"'<>()]+[\\/][^\s"'<>()]*`)
 	// URL userinfo 可能携带凭据，整段替换
 	userInfoPattern = regexp.MustCompile(`(?i)(https?://)[^/\s@]+@`)
 	// 常见凭据赋值：token/password/api_key 等
@@ -46,9 +44,10 @@ func scrubID(value, salt, prefix string) string {
 	return prefix + pseudonymize(value, salt)
 }
 
-// scrubString 按「凭据 → 标识 → 路径」顺序清洗，保证前一步产生的假名不被后续规则二次改写。
+// scrubString 先应用业务驱动的凭据规则，再扫描标记区间替换为用户数据伪标识。
+// 标记外的一切内容（含栈帧、URL 路径与统计数值）逐字保留，不再按字符串形状猜测路径。
 func scrubString(value, salt string) string {
-	value = userInfoPattern.ReplaceAllString(value, "$1redacted@")
+	value = userInfoPattern.ReplaceAllString(value, "${1}redacted@")
 	// Bearer 必须先处理：否则 credentialPattern 会把 "Authorization: Bearer" 整体吃掉，
 	// 留下后面的明文 token。
 	value = bearerPattern.ReplaceAllStringFunc(value, func(match string) string {
@@ -58,17 +57,9 @@ func scrubString(value, salt string) string {
 		groups := credentialPattern.FindStringSubmatch(match)
 		return groups[1] + "=" + scrubID(groups[2], salt, "cred:")
 	})
-	value = idPattern.ReplaceAllStringFunc(value, func(match string) string {
-		prefix := "dir:"
-		if len(match) >= 4 && match[:4] == "img:" {
-			prefix = "img:"
-		}
-		return scrubID(match, salt, prefix)
+	return scrubmarker.Scan(value, func(data string) string {
+		return "!" + pseudonymize(data, salt)
 	})
-	value = pathPattern.ReplaceAllStringFunc(value, func(match string) string {
-		return scrubID(match, salt, "path:")
-	})
-	return value
 }
 
 // scrubValue 递归脱敏整个事件；scrubSalt 等同名标记字段原样保留。

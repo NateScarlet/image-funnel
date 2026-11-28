@@ -12,6 +12,7 @@ import {
   type AutoNavigateAfterCommitDeps,
 } from "./useAutoNavigateAfterCommit";
 import { DirectoryPageWaitCancelledError } from "@/utils/directoryPageWaitCancelled";
+import { wrap } from "@/utils/scrubMarker";
 import type { NavigationEvent } from "@/utils/telemetry";
 import type { SessionFragment } from "@/graphql/generated";
 
@@ -307,7 +308,7 @@ describe("useAutoNavigateAfterCommit 导航链路埋点", () => {
         step: "duplicate-skipped",
         sessionId: "session-1",
         directoryId: "dir-1",
-        directoryRelPath: "dir-1",
+        directoryRelPath: wrap("dir-1"),
       }),
     );
   });

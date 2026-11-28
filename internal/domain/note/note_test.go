@@ -6,8 +6,10 @@ import (
 	"main/internal/apperror"
 	"main/internal/domain/relpath"
 	"main/internal/scalar"
+	"main/internal/shared/scrubmarker"
 	"main/internal/testutil"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -156,6 +158,31 @@ func TestNoteFactoryValidation(t *testing.T) {
 	_, err = f.New(testutil.RelIn(t, rootDir, "test.jpg"), "")
 	if err == nil {
 		t.Error("期望 relPath 缺少 .md 校验报错，但成功了")
+	}
+}
+
+func TestEncodeIDMarksOnlyRelPath(t *testing.T) {
+	rootDir := testRootDir()
+	relPath := testutil.RelIn(t, rootDir, "subdir/风景.md")
+	id := encodeID(relPath)
+
+	if !strings.HasPrefix(id.String(), idPrefix) {
+		t.Fatalf("笔记 ID 前缀应保持不变: %q", id)
+	}
+	data, ok := scrubmarker.Unwrap(strings.TrimPrefix(id.String(), idPrefix))
+	if !ok {
+		t.Fatalf("笔记 ID 的路径段应带需脱敏标记: %q", id)
+	}
+	if data != strings.TrimSuffix(relPath.String(), ".md") {
+		t.Fatalf("标记数据 %q 应为去掉 .md 的根相对路径 %q", data, relPath)
+	}
+
+	decoded, err := decodeID(rootDir, id)
+	if err != nil {
+		t.Fatalf("decodeID 失败: %v", err)
+	}
+	if decoded != relPath {
+		t.Fatalf("解码结果 %q 与原始路径 %q 不一致", decoded, relPath)
 	}
 }
 

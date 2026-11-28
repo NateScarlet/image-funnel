@@ -4,6 +4,7 @@ import (
 	"main/internal/apperror"
 	"main/internal/domain/relpath"
 	"main/internal/scalar"
+	"main/internal/shared/scrubmarker"
 	"strings"
 	"time"
 )
@@ -114,7 +115,7 @@ func (n *Note) ModTime() time.Time {
 
 // encodeID 根据笔记根相对路径生成笔记 ID
 func encodeID(relPath relpath.Path) scalar.ID {
-	return scalar.ToID(idPrefix + strings.TrimSuffix(relPath.String(), ".md"))
+	return scalar.ToID(idPrefix + scrubmarker.Wrap(strings.TrimSuffix(relPath.String(), ".md")))
 }
 
 // decodeID 从笔记 ID 中提取笔记根相对路径。
@@ -128,7 +129,11 @@ func decodeID(rootDir string, id scalar.ID) (relpath.Path, error) {
 		return relpath.Path{}, apperror.New("INVALID_NOTE_ID", "invalid note ID format", "笔记 ID 格式无效")
 	}
 
-	rel, err := relpath.New(rootDir, strings.TrimPrefix(idStr, idPrefix)+".md")
+	payload := strings.TrimPrefix(idStr, idPrefix)
+	if data, ok := scrubmarker.Unwrap(payload); ok {
+		payload = data
+	}
+	rel, err := relpath.New(rootDir, payload+".md")
 	if err != nil {
 		return relpath.Path{}, apperror.New("INVALID_NOTE_ID", "invalid note ID path", "笔记 ID 中的路径无效")
 	}

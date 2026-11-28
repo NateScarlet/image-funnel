@@ -9,7 +9,25 @@ const sentry = vi.hoisted(() => ({
 
 vi.mock("@sentry/vue", () => sentry);
 
-import { captureMarkPerformance, captureNavigationEvent, initTelemetry } from "./telemetry";
+import { unwrap, wrap } from "./scrubMarker";
+import {
+  captureMarkPerformance,
+  captureNavigationEvent,
+  initTelemetry,
+  sessionNavigationContext,
+} from "./telemetry";
+
+test("会话级上下文在源头包装服务端定义的相对路径", () => {
+  const context = sessionNavigationContext({
+    id: "session-1",
+    directory: { id: "dir:parent", relPath: "subdir/风景" },
+    stats: undefined,
+  } as never);
+
+  expect(context.directoryRelPath).not.toBe("subdir/风景");
+  expect(unwrap(context.directoryRelPath ?? "")).toBe("subdir/风景");
+  expect(context.sessionId).toBe("session-1");
+});
 
 describe("导航链路单事件上报", () => {
   beforeEach(() => {
@@ -150,9 +168,11 @@ describe("发送前过滤取消噪音", () => {
     expect(send(event)).not.toBeNull();
   });
 
-  test("保留其他错误并照常脱敏", () => {
+  test("保留其他错误并只替换标记区间", () => {
     const event = {
-      exception: { values: [{ type: "Error", value: "failed at C:/Users/me/secret" }] },
+      exception: {
+        values: [{ type: "Error", value: `failed at ${wrap("C:/Users/me/secret")} line 42` }],
+      },
       extra: {},
       tags: {},
       contexts: {},
@@ -165,6 +185,8 @@ describe("发送前过滤取消噪音", () => {
 
     expect(result).not.toBeNull();
     expect(result.extra.scrubSalt).toEqual(expect.any(String));
+    expect(result.exception.values[0]?.value).toContain("failed at !");
+    expect(result.exception.values[0]?.value).toContain("line 42");
     expect(result.exception.values[0]?.value).not.toContain("C:/Users/me/secret");
   });
 });
