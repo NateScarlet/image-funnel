@@ -97,11 +97,11 @@ import mutate from "@/graphql/utils/mutate";
 import NoteEditor from "./NoteEditor";
 import { mdiNoteTextOutline, mdiClose, mdiLoading } from "@mdi/js";
 import useNotification from "@/composables/useNotification";
-import { unwrapIdPayload } from "@/utils/scrubMarker";
 
 // #region 属性与事件定义
 const props = defineProps<{
   directoryId: string;
+  directoryRelPath: string;
   existingNotes: NoteFragment[];
 }>();
 
@@ -142,9 +142,10 @@ async function saveNote() {
     return;
   }
 
-  // 计算目录相对路径并查重
-  const dirRelPath = unwrapIdPayload(props.directoryId, "dir:");
-  const finalRelPath = dirRelPath ? `${dirRelPath}/${cleanName}.md` : `${cleanName}.md`;
+  // 目录根相对路径来自服务端的专用字段，ID 仅作为不透明值传给变更
+  const finalRelPath = props.directoryRelPath
+    ? `${props.directoryRelPath}/${cleanName}.md`
+    : `${cleanName}.md`;
   const isDuplicate = props.existingNotes.some(
     (n) => n.relPath.toLowerCase() === finalRelPath.toLowerCase(),
   );

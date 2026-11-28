@@ -252,7 +252,11 @@
       <SubdirectoryGrid :directory-id="currentDirectoryId" :filter-rating="filterRating" />
 
       <!-- 笔记列表容器区 -->
-      <NoteList :directory-id="currentDirectoryId" />
+      <NoteList
+        v-if="currentDirectory"
+        :directory-id="currentDirectoryId"
+        :directory-rel-path="currentDirectory.relPath"
+      />
 
       <!-- 图片网格展示与筛选区 -->
       <ImageGrid :directory-id="currentDirectoryId" />

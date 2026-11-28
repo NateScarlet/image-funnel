@@ -1,7 +1,7 @@
 // #region Mock Setup
 import { describe, test, expect, vi, beforeEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
-import { computed, ref, toValue, type Ref } from "vue";
+import { computed, defineComponent, ref, toValue, type Component, type Ref } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 const { browseMock, statsByDirId, storageModels } = vi.hoisted(() => ({
@@ -224,7 +224,7 @@ function setupBrowse(options: {
 // #endregion
 
 // #region 挂载辅助
-async function mountBrowse(dirId: string) {
+async function mountBrowse(dirId: string, noteListStub: Component | boolean = true) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -241,7 +241,7 @@ async function mountBrowse(dirId: string) {
       stubs: {
         SubdirectoryGrid: true,
         ImageGrid: true,
-        NoteList: true,
+        NoteList: noteListStub,
         DirectoryBreadcrumb: true,
         RenameDirectoryForm: true,
         DeviceManagerButton: true,
@@ -375,5 +375,47 @@ describe("BrowseView 同级目录导航补齐父目录分页", () => {
     expect(browse.otherFetchMores.length).toBeGreaterThan(0);
     expect(browse.otherFetchMores.every((fetchMore) => !fetchMore.mock.calls.length)).toBe(true);
     expect(navTitle(wrapper, "下一个目录")).toBe("没有下一个目录");
+  });
+});
+
+describe("BrowseView 向笔记列表传值", () => {
+  beforeEach(() => {
+    browseMock.mockReset();
+    vi.mocked(useQuery).mockImplementation(() => ({ data: ref(undefined) }) as never);
+  });
+
+  test("把当前目录的根相对路径传给笔记列表", async () => {
+    const browse = setupBrowse({
+      currentDir: makeDir("dir-3", "p/dir-3", "parent-id"),
+      siblings: [],
+    });
+    const noteListStub = defineComponent({
+      props: ["directoryId", "directoryRelPath"],
+      template: '<div class="note-list-stub" />',
+    });
+
+    const wrapper = await mountBrowse("dir-3", noteListStub);
+    await browse.settle();
+
+    const noteList = wrapper.findComponent(noteListStub);
+    expect(noteList.props("directoryId")).toBe("dir-3");
+    expect(noteList.props("directoryRelPath")).toBe("p/dir-3");
+  });
+
+  test("目录数据未就绪时不渲染笔记列表，避免未知根相对路径被当作根目录", async () => {
+    const browse = setupBrowse({
+      currentDir: makeDir("dir-3", "p/dir-3", "parent-id"),
+      siblings: [],
+    });
+    const noteListStub = defineComponent({
+      props: ["directoryId", "directoryRelPath"],
+      template: '<div class="note-list-stub" />',
+    });
+
+    const wrapper = await mountBrowse("dir-3", noteListStub);
+    expect(wrapper.findComponent(noteListStub).exists()).toBe(false);
+
+    await browse.settle();
+    expect(wrapper.findComponent(noteListStub).props("directoryRelPath")).toBe("p/dir-3");
   });
 });

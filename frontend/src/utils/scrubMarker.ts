@@ -43,12 +43,6 @@ export function unwrap(value: string): string | undefined {
   return value.slice(4, value.length - DIGIT_COUNT);
 }
 
-/** 服务端 ID 的载荷解包：先剥离前缀，未打标的历史 ID 原样返回 */
-export function unwrapIdPayload(id: string, prefix: string): string {
-  const payload = id.startsWith(prefix) ? id.slice(prefix.length) : id;
-  return unwrap(payload) ?? payload;
-}
-
 /** 扫描任意字符串，只把标记区间交给 repl 替换，区间外逐字保留 */
 export function scan(value: string, repl: (data: string) => string): string {
   let result = "";

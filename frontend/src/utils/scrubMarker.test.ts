@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { scan, unwrap, unwrapIdPayload, wrap } from "./scrubMarker";
+import { scan, unwrap, wrap } from "./scrubMarker";
 
 function digitsOf(value: number): string {
   return String(value).padStart(3, "0");
@@ -74,10 +74,5 @@ describe("需脱敏标记", () => {
     expect(result).not.toBe(`前${marked}`);
 
     expect(unwrap(marked)).toBe(conflictData);
-  });
-
-  test("剥离 ID 前缀后能解出标记数据，未标记 ID 原样返回", () => {
-    expect(unwrapIdPayload(`dir:${wrap("subdir/风景")}`, "dir:")).toBe("subdir/风景");
-    expect(unwrapIdPayload("dir:legacy/path", "dir:")).toBe("legacy/path");
   });
 });

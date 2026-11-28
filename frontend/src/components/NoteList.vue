@@ -142,6 +142,7 @@
       <CreateNoteForm
         ref="createDialogRef"
         :directory-id="props.directoryId"
+        :directory-rel-path="props.directoryRelPath"
         :existing-notes="notes"
         @close="createDialog.close"
         @saved="createDialog.close"
@@ -177,6 +178,8 @@ import { openImageViewerByFilename } from "@/events";
 // #region 组件属性定义
 interface Props {
   directoryId: string;
+  // 当前目录根相对路径，由服务端 Directory.relPath 提供；根目录为零值空串
+  directoryRelPath: string;
 }
 
 const props = defineProps<Props>();
