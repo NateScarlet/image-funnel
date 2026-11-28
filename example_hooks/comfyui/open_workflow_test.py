@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.request
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import patch
 
@@ -22,10 +22,12 @@ logging.disable(logging.CRITICAL)
 from .focus import FocusOutcome
 from .model_format import ModelFormatConfig
 from .open_workflow import (
+    NO_COMFYUI_TAB_ERROR,
     OPEN_ROUTE_PATH,
     ROUTE_MISSING_ERROR,
     UNREACHABLE_ERROR,
     OpenRequest,
+    TabNotOpenError,
     build_request_from_env,
     build_workflow_name,
     main,
@@ -456,6 +458,37 @@ class TestSendWorkflow(unittest.TestCase):
                 send_workflow(_make_request(r"C:\out\image.png"), {"nodes": []})
         self.assertIn("comfyui-nodes", str(ctx.exception))
 
+    def test_409_raises_friendly_tab_not_open_error(self):
+        """409 表示没有可接收工作流的 ComfyUI 标签：转成友好错误，stderr 不再写堆栈"""
+        error = urllib.error.HTTPError(
+            url="http://127.0.0.1:8188",
+            code=409,
+            msg="Conflict",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=None,
+        )
+        with self._patch_urlopen(side_effect=error):
+            with self.assertRaises(TabNotOpenError) as ctx:
+                send_workflow(_make_request(r"C:\out\image.png"), {"nodes": []})
+
+        self.assertEqual(str(ctx.exception), NO_COMFYUI_TAB_ERROR)
+        self.assertNotIn("Traceback", str(ctx.exception))
+        self.assertNotIn("HTTPError", str(ctx.exception))
+
+    def test_other_http_errors_keep_original_exception(self):
+        """非 409 的 HTTP 错误原样传播，行为不变"""
+        error = urllib.error.HTTPError(
+            url="http://127.0.0.1:8188",
+            code=500,
+            msg="Internal Server Error",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=None,
+        )
+        with self._patch_urlopen(side_effect=error):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                send_workflow(_make_request(r"C:\out\image.png"), {"nodes": []})
+        self.assertIs(ctx.exception, error)
+
     def test_connection_error_raises_unreachable_error(self):
         """连不上目标：提示连不上 ComfyUI（与 404 文案不同）"""
         error = urllib.error.URLError("connection refused")
@@ -526,6 +559,25 @@ class TestMainEntrypoint(unittest.TestCase):
         lines = stdout.getvalue().splitlines()
         self.assertEqual(len(lines), 1)
         self.assertIn("打开", lines[0])
+
+    def test_main_writes_only_friendly_message_to_stderr_on_409(self):
+        """409 时 stderr 只有原因与行动指引：核心应用原样展示，用户看不到 traceback"""
+        request = _make_request(r"C:\output\sub\image.png")
+        with patch(
+            "comfyui.open_workflow.build_request_from_env", return_value=request
+        ), patch(
+            "comfyui.open_workflow.open_workflow",
+            side_effect=TabNotOpenError(NO_COMFYUI_TAB_ERROR),
+        ):
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as ctx:
+                    main()
+
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(stderr.getvalue().strip(), NO_COMFYUI_TAB_ERROR)
+        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertNotIn("HTTPError", stderr.getvalue())
 
 
 if __name__ == "__main__":

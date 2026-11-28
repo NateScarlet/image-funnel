@@ -14,6 +14,7 @@
 import datetime
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -39,6 +40,18 @@ ROUTE_MISSING_ERROR = "目标 ComfyUI 未安装或未启用 comfyui-nodes 扩展
 
 # 连接失败：网络层根本没能连上，和「连上了但没有路由」是两回事，文案区分
 UNREACHABLE_ERROR = f"连不上 ComfyUI：无法访问 {OPEN_ROUTE_PATH}"
+
+# 409：连上了目标但没有可接收工作流的 ComfyUI 标签页。这是用户可自行处理的调用结果，
+# 文案即原因 + 行动指引；写进 stderr 的是这句话而不是 traceback（核心应用原样展示）
+NO_COMFYUI_TAB_ERROR = "当前没有打开 ComfyUI 标签页，请手动切换到 ComfyUI 窗口后重试"
+
+
+class TabNotOpenError(Exception):
+    """没有可接收工作流的 ComfyUI 标签页（HTTP 409）。
+
+    消息本身就是面向用户的友好文案，入口据此把它写入 stderr 并以非零码退出，
+    不传播原始 HTTPError 的 traceback。
+    """
 
 
 @dataclass(frozen=True)
@@ -120,6 +133,8 @@ def send_workflow(request: OpenRequest, workflow: Dict[str, Any]) -> Optional[st
         with urllib.request.urlopen(req) as response:
             body = response.read()
     except urllib.error.HTTPError as error:
+        if error.code == 409:
+            raise TabNotOpenError(NO_COMFYUI_TAB_ERROR) from error
         if error.code == 404:
             raise ValueError(ROUTE_MISSING_ERROR) from error
         raise
@@ -201,13 +216,19 @@ def build_activation(comfyui_url: str) -> Activation:
 
 def main() -> None:
     request = build_request_from_env()
-    result = open_workflow(
-        request,
-        load_prompt_and_workflow,
-        send_workflow,
-        build_activation(request.comfyui_url),
-        datetime.datetime.now(),
-    )
+    try:
+        result = open_workflow(
+            request,
+            load_prompt_and_workflow,
+            send_workflow,
+            build_activation(request.comfyui_url),
+            datetime.datetime.now(),
+        )
+    except TabNotOpenError as error:
+        # 409 是正常调用结果：stderr 只写友好文案，不写 traceback。
+        # 退出码仍为非零，核心应用按既有链路把它作为错误上报并原样展示。
+        print(str(error), file=sys.stderr)
+        sys.exit(1)
     print(result)
 
 
