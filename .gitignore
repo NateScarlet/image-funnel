@@ -1,5 +1,6 @@
 # Environment
 .env
+# .env.schema 是 varlock 声明文件，需入库；本地值文件（.env.local / .env.*.local）由下方 *.local 规则忽略
 
 # IDE
 .vscode
