@@ -117,6 +117,8 @@ export default function useBrowseNotes(
     },
   });
 
+  const pendingRelPathDeletion = new Set<string>();
+
   useSubscription(NoteSavedDocument, {
     variables: () => ({
       filterBy: directoryId.value ? { directoryId: [directoryId.value] } : undefined,
@@ -124,12 +126,13 @@ export default function useBrowseNotes(
     onNext: (result) => {
       const savedNote = result.data?.noteSaved;
       if (savedNote) {
+        // 保存完成证明同路径笔记仍存在，后到达的 noteSaved 不应被更早排队的删除覆盖。
+        pendingRelPathDeletion.delete(savedNote.relPath);
         onNoteSaved(savedNote);
       }
     },
   });
 
-  const pendingRelPathDeletion = new Set<string>();
   function doFlushRelPathDeletion() {
     if (pendingRelPathDeletion.size === 0) return;
     for (const note of notes.value) {
