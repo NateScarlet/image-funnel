@@ -25,6 +25,29 @@ export function getImageUrlByZoom(image: ImageFragment, zoomLevel: number): stri
   return image.url;
 }
 
+/** 分辨率档位标签：供埋点使用，不含 URL 原文 */
+export type ImageUrlTier =
+  | "url256"
+  | "url512"
+  | "url1024"
+  | "url2048"
+  | "url4096"
+  | "url"
+  | "raw"
+  | "unknown";
+
+/** 把一个 URL 匹配回图片自身的档位字段；不属于任何已知档位时为 unknown */
+export function getImageUrlTier(image: ImageFragment, url: string): ImageUrlTier {
+  if (url === image.rawURL) return "raw";
+  if (url === image.url4096) return "url4096";
+  if (url === image.url2048) return "url2048";
+  if (url === image.url1024) return "url1024";
+  if (url === image.url512) return "url512";
+  if (url === image.url256) return "url256";
+  if (url === image.url) return "url";
+  return "unknown";
+}
+
 /**
  * 获取在 object-fit: cover 模式渲染下所需的最佳分辨率图片 URL。
  * 根据容器宽度 W_box 与高度 H_box 以及图片原始宽高比，计算渲染所需覆盖的最少像素宽度：

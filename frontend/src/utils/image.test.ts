@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getCoverImageUrl, getImageUrlByZoom } from "./image";
+import { getCoverImageUrl, getImageUrlByZoom, getImageUrlTier } from "./image";
 import type { ImageFragment } from "@/graphql/generated";
 
 const mockImage = (width: number, height: number): ImageFragment =>
@@ -22,11 +22,30 @@ const mockImage = (width: number, height: number): ImageFragment =>
     relPath: "test.png",
   }) as ImageFragment;
 
+const tieredImage = {
+  ...mockImage(1000, 1000),
+  url: "https://example.com/original.png",
+  rawURL: "https://example.com/raw.png",
+} as ImageFragment;
+
 describe("image utils", () => {
   describe("getImageUrlByZoom", () => {
     it("returns url256 for small target width", () => {
       const img = mockImage(1000, 1000);
       expect(getImageUrlByZoom(img, 0.2)).toBe("https://example.com/256.png");
+    });
+  });
+
+  describe("getImageUrlTier", () => {
+    it("maps each URL to its tier label", () => {
+      expect(getImageUrlTier(tieredImage, tieredImage.url256)).toBe("url256");
+      expect(getImageUrlTier(tieredImage, tieredImage.url512)).toBe("url512");
+      expect(getImageUrlTier(tieredImage, tieredImage.url1024)).toBe("url1024");
+      expect(getImageUrlTier(tieredImage, tieredImage.url2048)).toBe("url2048");
+      expect(getImageUrlTier(tieredImage, tieredImage.url4096)).toBe("url4096");
+      expect(getImageUrlTier(tieredImage, tieredImage.url)).toBe("url");
+      expect(getImageUrlTier(tieredImage, tieredImage.rawURL)).toBe("raw");
+      expect(getImageUrlTier(tieredImage, "https://example.com/unknown.png")).toBe("unknown");
     });
   });
 

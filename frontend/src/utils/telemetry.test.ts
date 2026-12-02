@@ -10,9 +10,11 @@ const sentry = vi.hoisted(() => ({
 vi.mock("@sentry/vue", () => sentry);
 
 import { unwrap, wrap } from "./scrubMarker";
+import { pseudonymize, scrubEvent } from "./telemetryScrub";
 import {
   captureMarkPerformance,
   captureNavigationEvent,
+  captureViewerEvent,
   initTelemetry,
   sessionNavigationContext,
 } from "./telemetry";
@@ -119,6 +121,88 @@ describe("导航链路单事件上报", () => {
     });
     expect(options?.release).not.toBe("");
     expect(options?.beforeSend).toBeTypeOf("function");
+  });
+});
+
+describe("查看器显示链路埋点", () => {
+  const IMAGE_ID = "img:secret-image-id";
+  const SESSION_ID = "session-secret-id";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test("成功阶段和因分辨率变化中止的 HEAD 失败只写面包屑", () => {
+    captureViewerEvent({ stage: "url-tier-changed", imageId: IMAGE_ID, urlTier: "url1024" });
+    captureViewerEvent({ stage: "load-started", imageId: IMAGE_ID });
+    captureViewerEvent({ stage: "load-succeeded", imageId: IMAGE_ID, durationMs: 120 });
+    captureViewerEvent({
+      stage: "head-preload-failed",
+      imageId: IMAGE_ID,
+      isAborted: true,
+      errorClass: "network",
+    });
+    captureViewerEvent({ stage: "head-preload-succeeded", imageId: IMAGE_ID });
+    captureViewerEvent({ stage: "decode-succeeded", imageId: IMAGE_ID, durationMs: 80 });
+
+    expect(sentry.addBreadcrumb).toHaveBeenCalledTimes(6);
+    expect(sentry.addBreadcrumb.mock.calls.map((call) => call[0]?.category)).toEqual(
+      Array.from({ length: 6 }, () => "viewer-display"),
+    );
+    expect(sentry.addBreadcrumb.mock.calls[3]?.[0]?.message).toBe(
+      "viewer-display:head-preload-failed",
+    );
+    expect(sentry.addBreadcrumb.mock.calls[5]?.[0]?.message).toBe(
+      "viewer-display:decode-succeeded",
+    );
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  test("四类失败各自上报带阶段指纹的 error 事件", () => {
+    const stages = [
+      "load-failed",
+      "head-preload-failed",
+      "decode-failed",
+      "session-reused-without-load",
+    ] as const;
+
+    for (const stage of stages) {
+      captureViewerEvent({ stage, imageId: IMAGE_ID, sessionId: SESSION_ID, errorClass: "local" });
+    }
+
+    expect(sentry.captureMessage).toHaveBeenCalledTimes(stages.length);
+    expect(sentry.captureMessage.mock.calls.map((call) => call[1]?.fingerprint)).toEqual(
+      stages.map((stage) => ["viewer-display", stage]),
+    );
+    expect(sentry.captureMessage.mock.calls.every((call) => call[1]?.level === "error")).toBe(true);
+    expect(sentry.addBreadcrumb).not.toHaveBeenCalled();
+  });
+
+  test("不透明 ID 在离开客户端前包装，发送前脱敏后同事件内可比较", () => {
+    captureViewerEvent({
+      stage: "load-failed",
+      imageId: IMAGE_ID,
+      sessionId: SESSION_ID,
+      errorClass: "network",
+    });
+
+    const extra = sentry.captureMessage.mock.calls[0]?.[1]?.extra as Record<string, unknown>;
+    expect(extra.imageId).toBe(wrap(IMAGE_ID));
+    expect(extra.sessionId).toBe(wrap(SESSION_ID));
+
+    const salt = "00112233445566778899aabbccddeeff";
+    const scrubbed = scrubEvent({ extra }, salt).extra as Record<string, unknown>;
+    expect(JSON.stringify(scrubbed)).not.toContain(IMAGE_ID);
+    expect(JSON.stringify(scrubbed)).not.toContain(SESSION_ID);
+    expect(scrubbed.imageId).toBe(`!${pseudonymize(IMAGE_ID, salt)}`);
+    expect(scrubbed.sessionId).toBe(`!${pseudonymize(SESSION_ID, salt)}`);
+  });
+
+  test("未配置 DSN 时不初始化 SDK，捕获调用仍不抛错", () => {
+    const app = {} as never;
+    expect(() => initTelemetry("", app)).not.toThrow();
+    expect(sentry.init).not.toHaveBeenCalled();
+    expect(() => captureViewerEvent({ stage: "load-failed", imageId: IMAGE_ID })).not.toThrow();
   });
 });
 

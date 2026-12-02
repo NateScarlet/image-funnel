@@ -88,6 +88,7 @@ function mountViewer(imageId: string, sessionId: string) {
                 image: currentImage.value,
                 sessionId: currentSessionId.value,
                 preloadImages: [],
+                capture: () => {},
               })
             : undefined,
         );

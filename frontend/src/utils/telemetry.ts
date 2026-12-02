@@ -124,6 +124,52 @@ export interface MarkPerformanceEvent {
 }
 // #endregion
 
+// #region 查看器显示埋点契约
+export type ViewerErrorClass = "network" | "decode" | "local";
+
+/** 所有阶段共享的上下文；不透明 ID 在源头填写原文，由捕获出口包装后交给统一脱敏器 */
+interface ViewerContext {
+  imageId?: string;
+  sessionId?: string;
+  /** 分辨率档位标签（如 url1024 / raw），不含 URL 原文 */
+  urlTier?: string;
+  zoomLevel?: number;
+  isRaw?: boolean;
+  durationMs?: number;
+  errorClass?: ViewerErrorClass;
+}
+
+/**
+ * 查看器一次显示尝试的阶段，按阶段区分成功/失败与指纹。
+ * HEAD 失败的中止与否由 isAborted 区分，不另立阶段。
+ */
+export type ViewerEvent =
+  | (ViewerContext & { stage: "url-tier-changed" | "load-started" })
+  | (ViewerContext & { stage: "load-succeeded" })
+  | (ViewerContext & { stage: "load-failed" })
+  | (ViewerContext & { stage: "head-preload-failed"; isAborted?: boolean })
+  | (ViewerContext & { stage: "head-preload-succeeded" })
+  | (ViewerContext & { stage: "decode-failed" })
+  | (ViewerContext & { stage: "decode-succeeded" })
+  | (ViewerContext & { stage: "session-reused-without-load" });
+
+export type CaptureViewerEvent = (event: ViewerEvent) => void;
+
+const VIEWER_FAILURE_STAGES = new Set<ViewerEvent["stage"]>([
+  "load-failed",
+  "head-preload-failed",
+  "decode-failed",
+  "session-reused-without-load",
+]);
+
+/** 失败阶段判定在捕获与去重两处共用：中止的预载不算失败 */
+export function isViewerFailureEvent(event: ViewerEvent): boolean {
+  if (!VIEWER_FAILURE_STAGES.has(event.stage)) return false;
+  // 仅 HEAD 预载阶段带 isAborted；因分辨率变化被中止的预载不算失败
+  return event.stage !== "head-preload-failed" || !event.isAborted;
+}
+// #endregion
+
 /**
  * Apollo Client 取消在途 query 时，AbortError 会以未处理 rejection 被全局 handler 捕获。
  * 这是预期的取消信号而非需要开发者处理的错误，发送前直接丢弃；
@@ -183,6 +229,31 @@ export function captureNavigationEvent(event: NavigationEvent): void {
     level,
     fingerprint,
     extra: { step: event.step, errorClass: event.errorClass },
+  });
+}
+
+/**
+ * 查看器显示链路埋点：成功步骤只写面包屑，失败写带阶段指纹的 error 事件。
+ * 不透明 ID 在这里包装成标记，再由 beforeSend 的 scrubEvent 用同一盐脱敏，
+ * 因此同一事件内的 ID 可互相比较，但离开客户端前没有裸 ID。
+ */
+export function captureViewerEvent(event: ViewerEvent): void {
+  const data: Record<string, unknown> = {
+    ...event,
+    ...(event.imageId === undefined ? {} : { imageId: wrap(event.imageId) }),
+    ...(event.sessionId === undefined ? {} : { sessionId: wrap(event.sessionId) }),
+  };
+  const message = `viewer-display:${event.stage}`;
+
+  if (!isViewerFailureEvent(event)) {
+    Sentry.addBreadcrumb({ category: "viewer-display", message, data });
+    return;
+  }
+
+  Sentry.captureMessage(message, {
+    level: "error",
+    fingerprint: ["viewer-display", event.stage],
+    extra: data,
   });
 }
 

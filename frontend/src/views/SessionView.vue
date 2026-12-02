@@ -73,6 +73,7 @@
           :preload-images="session?.nextImages ?? []"
           :allow-pan="handleAllowPan"
           :hide-image-button="true"
+          :capture="captureViewerEvent"
           @image-loaded="handleImageLoaded"
         >
           <template #viewport>
@@ -337,6 +338,7 @@ import useRoundChangeFlash from "@/composables/useRoundChangeFlash";
 import {
   captureMarkPerformance,
   captureNavigationEvent,
+  captureViewerEvent,
   sessionNavigationContext,
   type CaptureNavigationEvent,
 } from "@/utils/telemetry";

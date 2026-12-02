@@ -161,6 +161,7 @@
         <ImageViewer
           :image="currentImage"
           :preload-images="preloadImages"
+          :capture="props.capture"
           class="w-full h-full flex-1"
           @request-next="nextImage"
         >
@@ -205,6 +206,7 @@ import { mdiLoading, mdiChevronLeft, mdiChevronRight, mdiClose, mdiEyeOff } from
 import useInfiniteScroll from "@/composables/useInfiniteScroll";
 import useBulkOperations from "@/composables/useBulkOperations";
 import ImageViewer from "./ImageViewer.vue";
+import type { CaptureViewerEvent } from "@/utils/telemetry";
 import { useHotkeys } from "@/composables/useHotkeys";
 import { useDirectoryState } from "@/composables/useDirectoryState";
 import useBrowseImages from "@/composables/useBrowseImages";
@@ -227,6 +229,8 @@ import ImageGridBatchBar from "./ImageGridBatchBar.vue";
 // #region 属性
 const props = defineProps<{
   directoryId: string;
+  /** 查看器显示链路埋点出口，由最外层注入 */
+  capture: CaptureViewerEvent;
 }>();
 // #endregion
 

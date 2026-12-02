@@ -570,7 +570,9 @@ import type { ImageFragment } from "@/graphql/generated";
 import useImageLabel, { PRESET_COLORS } from "@/composables/useImageLabel";
 import useImage from "@/composables/domain/useImage";
 import useClickOutside from "@/composables/useClickOutside";
-import { getImageUrlByZoom } from "@/utils/image";
+import { getImageUrlByZoom, getImageUrlTier } from "@/utils/image";
+import { createViewerReporter } from "@/utils/viewerTelemetry";
+import type { CaptureViewerEvent } from "@/utils/telemetry";
 import useCurrentTime from "@/composables/useCurrentTime";
 import Time from "@/utils/Time";
 import useAsyncTask from "@/composables/useAsyncTask";
@@ -596,12 +598,15 @@ const {
   sessionId = undefined,
   preloadImages,
   allowPan = () => true,
+  capture,
 } = defineProps<{
   image: ImageFragment;
   sessionId?: string;
   preloadImages: ImageFragment[];
   allowPan?: (e: PointerEvent) => boolean;
   hideImageButton?: boolean;
+  /** 查看器显示链路埋点出口，由最外层注入；查看器内部不直接调用 Sentry */
+  capture: CaptureViewerEvent;
 }>();
 
 const { absPath } = useFileSystemContext();
@@ -783,38 +788,113 @@ const src = computed(() =>
   useRawImage.value ? image.rawURL || image.url : getImageUrlByZoom(image, zoom.zoom.value),
 );
 
+// #region 查看器显示埋点
+// 当前图片的分辨率档位标签，仅作埋点上下文，不含 URL 原文
+const currentUrlTier = computed(() => getImageUrlTier(image, src.value));
+
+// 查看器显示链路埋点：每个挂载实例一份去重状态
+const reportViewer = createViewerReporter(capture);
+
+interface ViewerDisplayContext {
+  sessionId: string | undefined;
+  imageId: string;
+  urlTier: string;
+  zoomLevel: number;
+  isRaw: boolean;
+}
+
+/** 组装某张图片在当前缩放与原图开关下的埋点上下文；预载目标图也复用同一形状 */
+function viewerContextFor(targetImage: ImageFragment, urlTier: string): ViewerDisplayContext {
+  return {
+    sessionId,
+    imageId: targetImage.id,
+    urlTier,
+    zoomLevel: zoom.zoom.value,
+    isRaw: useRawImage.value,
+  };
+}
+
+function viewerContext(): ViewerDisplayContext {
+  return viewerContextFor(image, currentUrlTier.value);
+}
+
+// URL 档位切换（含缩放切档、原图开关、换图）只写面包屑
+watch(src, (url, previousUrl) => {
+  if (url === previousUrl) return;
+  reportViewer({ stage: "url-tier-changed", ...viewerContext() });
+});
+// #endregion
+
 const activeContainer = computed(() => (locked.value ? null : containerRef.value));
 
 // 主动按顺序预加载后续图片：两阶段预载
 // 1. HEAD 登记服务端转码需求（低优先级），abort 即撤回需求（服务端放弃未开始的转码）
 // 2. HEAD 成功（缓存已就绪）后 GET + decode 预下载，保证切换时瞬时显示
+interface PreloadTarget {
+  image: ImageFragment;
+  url: string;
+  urlTier: string;
+}
+
+function preloadTarget(img: ImageFragment, url: string): PreloadTarget {
+  return { image: img, url, urlTier: getImageUrlTier(img, url) };
+}
+
 useAsyncTask({
   args() {
+    const raw = useRawImage.value;
     return [
       [
-        useRawImage.value ? image.rawURL || image.url : getImageUrlByZoom(image, zoom.zoom.value),
-        ...preloadImages.map((img) =>
-          useRawImage.value ? img.rawURL || img.url : getImageUrlByZoom(img, zoom.zoom.value),
-        ),
+        raw ? preloadTarget(image, image.rawURL || image.url) : preloadTarget(image, src.value),
+        ...preloadImages.map((img) => {
+          const url = raw ? img.rawURL || img.url : getImageUrlByZoom(img, zoom.zoom.value);
+          return preloadTarget(img, url);
+        }),
       ],
     ];
   },
-  async task(urls, ctx) {
+  async task(targets, ctx) {
     const concurrency = 8;
-    const queue = [...urls];
+    const queue = [...targets];
 
-    const preloadOne = async (url: string) => {
+    const preloadOne = async (target: PreloadTarget) => {
+      const { image: targetImage, url, urlTier } = target;
       // 阶段一：HEAD 登记需求。目标分辨率变化（本轮 task 被 abort 重算）时撤回
       const signal = ctx.signal();
+      const startAt = Time.now();
+      const context = viewerContextFor(targetImage, urlTier);
       try {
         await fetch(url, { method: "HEAD", signal });
       } catch (err) {
+        const durationMs = Math.max(0, Time.now().sub(startAt));
         if (signal.aborted) {
+          // 因目标分辨率变化被中止：不算失败，只写面包屑
+          reportViewer({
+            stage: "head-preload-failed",
+            isAborted: true,
+            errorClass: "network",
+            durationMs,
+            ...context,
+          });
           return;
         }
         console.error("图片预载 HEAD 失败", url, err);
+        // HEAD 非中止失败上报
+        reportViewer({
+          stage: "head-preload-failed",
+          isAborted: false,
+          errorClass: "network",
+          durationMs,
+          ...context,
+        });
         return;
       }
+      // HEAD 成功只写面包屑；随后若目标分辨率变化仍会由 abort 检查终止
+      reportViewer({
+        stage: "head-preload-succeeded",
+        durationMs: Math.max(0, Time.now().sub(startAt)),
+        ...context,
+      });
       if (signal.aborted) {
         return;
       }
@@ -825,19 +905,32 @@ useAsyncTask({
         await img.decode();
       } catch (err) {
         console.error("图片 decode 失败", url, err);
+        // decode 失败上报
+        reportViewer({
+          stage: "decode-failed",
+          errorClass: "decode",
+          durationMs: Math.max(0, Time.now().sub(startAt)),
+          ...context,
+        });
+        return;
       }
+      reportViewer({
+        stage: "decode-succeeded",
+        durationMs: Math.max(0, Time.now().sub(startAt)),
+        ...context,
+      });
     };
 
     const worker = async () => {
       while (queue.length > 0) {
-        const url = queue.shift();
-        if (!url) {
+        const target = queue.shift();
+        if (!target) {
           break;
         }
         if (ctx.signal().aborted) {
           return;
         }
-        await preloadOne(url);
+        await preloadOne(target);
       }
     };
 
@@ -873,23 +966,47 @@ const isSlowLoading = computed(
 // 会话切换会复用本组件（SessionView 的 KeepAlive + 路由参数变化），
 // 同一目录的下一会话首图可能与上一会话图片 ID 相同，此时 src 与 data-image-id 都不变，
 // 浏览器不会再次触发 load，只能由会话变化补发一次，否则新会话没有显示中的图片。
-watch([() => image.id, () => sessionId], ([nextImageId], [previousImageId]) => {
-  if (nextImageId !== previousImageId) {
-    lastLoading.value = { image, startAt: Time.now() };
-  }
-  nextTick(() => {
-    updateLoaded();
-  });
-});
+watch(
+  [() => image.id, () => sessionId],
+  ([nextImageId, nextSessionId], [previousImageId, previousSessionId]) => {
+    const imageChanged = nextImageId !== previousImageId;
+    const sessionChanged = nextSessionId !== previousSessionId;
+    if (imageChanged) {
+      lastLoading.value = { image, startAt: Time.now() };
+    }
+    nextTick(() => {
+      updateLoaded();
+      // 会话复用补偿失效：会话已变化但同一图片仍未完成加载，浏览器不会再触发 load
+      if (sessionChanged && !imageChanged && !imgEl.value?.complete) {
+        reportViewer({
+          stage: "session-reused-without-load",
+          errorClass: "local",
+          ...viewerContext(),
+        });
+      }
+    });
+  },
+);
 
 function onLoadStart() {
   if (lastLoading.value.image.id !== image.id) {
     lastLoading.value = { image, startAt: Time.now() };
   }
+  reportViewer({ stage: "load-started", ...viewerContext() });
 }
 refreshOn(() => lastLoading.value.startAt.add(slowLoadingTimeoutMs + 1));
-function updateLoaded() {
+function updateLoaded(event?: Event) {
   const el = imgEl.value;
+  const durationMs = Math.max(0, Time.now().sub(lastLoading.value.startAt));
+  const isError = event?.type === "error";
+
+  // 埋点：失败必须上报，成功只写面包屑；加载状态语义保持不变
+  if (isError) {
+    reportViewer({ stage: "load-failed", errorClass: "network", durationMs, ...viewerContext() });
+  } else if (el?.complete) {
+    reportViewer({ stage: "load-succeeded", durationMs, ...viewerContext() });
+  }
+
   if (el?.complete) {
     loadedId.value = el.dataset.imageId || "";
     emit("image-loaded", { id: loadedId.value, time: Time.now() });

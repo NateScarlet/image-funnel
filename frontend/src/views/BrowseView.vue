@@ -259,7 +259,7 @@
       />
 
       <!-- 图片网格展示与筛选区 -->
-      <ImageGrid :directory-id="currentDirectoryId" />
+      <ImageGrid :directory-id="currentDirectoryId" :capture="captureViewerEvent" />
     </main>
 
     <moreMenuDialog.component container-class="p-6 sm:max-w-sm">
@@ -343,6 +343,7 @@ import {
   sortDirectoryOrder,
 } from "@/utils/directoryOrder";
 import { getBrowseCursor, setBrowseCursor } from "@/composables/useDirectoryCursor";
+import { captureViewerEvent } from "@/utils/telemetry";
 
 const { pairingRequests } = useDevices();
 const moreMenuDialog = useModalDialog();
