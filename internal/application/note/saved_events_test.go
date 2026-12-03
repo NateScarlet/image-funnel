@@ -16,7 +16,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// recordingSavedTopic 记录发布次数的事件总线替身
+// recordingSavedTopic 记录发布的事件的事件总线替身，按发布顺序追加
 type recordingSavedTopic struct {
 	mu     sync.Mutex
 	events []*domnote.SavedEvent
@@ -39,126 +39,201 @@ func (r *recordingSavedTopic) count() int {
 	return len(r.events)
 }
 
-func (r *recordingSavedTopic) first() *domnote.SavedEvent {
+func (r *recordingSavedTopic) snapshot() []*domnote.SavedEvent {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.events) == 0 {
-		return nil
-	}
-	return r.events[0]
+	return append([]*domnote.SavedEvent(nil), r.events...)
 }
 
-func newSavedEventsForTest(topic *recordingSavedTopic, timeout time.Duration) *savedEvents {
-	return NewSavedEvents(topic, timeout, zap.NewNop())
+func newSavedEventsForTest(t *testing.T, topic *recordingSavedTopic) *savedEvents {
+	t.Helper()
+	s, closeSavedEvents := NewSavedEvents(topic, zap.NewNop())
+	t.Cleanup(closeSavedEvents)
+	return s
 }
 
 func waitForCount(t *testing.T, topic *recordingSavedTopic, want int) {
 	t.Helper()
-	require.Eventually(t, func() bool { return topic.count() == want }, time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return topic.count() == want }, 3*time.Second, 5*time.Millisecond)
 }
 
-// TestSavedEvents_FinalizeAfterSavedPublishesOnce 应用保存登记后由钩子终结，只发布一次
-func TestSavedEvents_FinalizeAfterSavedPublishesOnce(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	rel := testutil.RelIn(t, root, "dir/note.md")
-	topic := &recordingSavedTopic{}
-	events := newSavedEventsForTest(topic, time.Minute)
-
-	events.Saved(ctx, rel)
-	assert.Zero(t, topic.count(), "终结点到达前不应发布事件")
-
-	events.Finalized(ctx, rel)
-	waitForCount(t, topic, 1)
-	assert.Equal(t, rel, topic.first().RelPath)
+func publishedRelPaths(topic *recordingSavedTopic) []string {
+	var rels []string
+	for _, ev := range topic.snapshot() {
+		rels = append(rels, ev.RelPath.String())
+	}
+	return rels
 }
 
-// TestSavedEvents_FinalizeDeduplicatesLateEvents 迟到的重复终结不产生重复通知
-func TestSavedEvents_FinalizeDeduplicatesLateEvents(t *testing.T) {
+// TestSavedEvents_PublishesAfterFixedOneSecondDelay 事件固定等待 1 秒后发布，1 秒内不发布
+func TestSavedEvents_PublishesAfterFixedOneSecondDelay(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	rel := testutil.RelIn(t, root, "note.md")
 	topic := &recordingSavedTopic{}
-	events := newSavedEventsForTest(topic, time.Minute)
+	events := newSavedEventsForTest(t, topic)
 
 	events.Saved(ctx, rel)
-	events.Finalized(ctx, rel)
-	events.Finalized(ctx, rel)
-	time.Sleep(50 * time.Millisecond)
-	assert.Equal(t, 1, topic.count(), "同一次保存的迟到终结事件必须被抑制")
-}
+	assert.Zero(t, topic.count(), "1 秒延迟到期前不应发布")
 
-// TestSavedEvents_ExternalFinalizePublishes 外部编辑器修改（未经 Saved 登记）仍发布事件
-func TestSavedEvents_ExternalFinalizePublishes(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	rel := testutil.RelIn(t, root, "external.md")
-	topic := &recordingSavedTopic{}
-	events := newSavedEventsForTest(topic, time.Minute)
+	time.Sleep(500 * time.Millisecond)
+	assert.Zero(t, topic.count(), "1 秒延迟到期前不应发布")
 
-	events.Finalized(ctx, rel)
 	waitForCount(t, topic, 1)
-	assert.Equal(t, rel, topic.first().RelPath)
+	assert.Equal(t, rel, topic.snapshot()[0].RelPath)
 }
 
-// TestSavedEvents_TimeoutFallbackPublishes 钩子链路未接手时超时兜底发布
-func TestSavedEvents_TimeoutFallbackPublishes(t *testing.T) {
+// TestSavedEvents_DelayIsPerEventIndependent 1 秒从每个事件自身发生时间独立计算，不同笔记互不影响
+func TestSavedEvents_DelayIsPerEventIndependent(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	rel := testutil.RelIn(t, root, "fallback.md")
+	first := testutil.RelIn(t, root, "first.md")
+	second := testutil.RelIn(t, root, "second.md")
 	topic := &recordingSavedTopic{}
-	events := newSavedEventsForTest(topic, 30*time.Millisecond)
+	events := newSavedEventsForTest(t, topic)
 
-	events.Saved(ctx, rel)
+	events.Saved(ctx, first)
+	time.Sleep(500 * time.Millisecond)
+	events.Saved(ctx, second)
+
+	// 第二个事件 500ms 后才发生：第一个事件应先到期发布，不被第二个事件推迟
 	waitForCount(t, topic, 1)
+	assert.Equal(t, first.String(), topic.snapshot()[0].RelPath.String())
+	assert.Equal(t, 1, topic.count(), "第二个事件自身 1 秒未到期前不应发布")
+
+	waitForCount(t, topic, 2)
+	assert.Equal(t, second.String(), topic.snapshot()[1].RelPath.String())
 }
 
-// TestSavedEvents_ProcessingPausesTimeoutFallback 钩子开始处理后不因慢脚本而提前发布中间内容
-func TestSavedEvents_ProcessingPausesTimeoutFallback(t *testing.T) {
+// TestSavedEvents_CancelsPendingEventWhenSupersededWithinOneSecond 同一笔记 1 秒内出现新事件取消待发布事件，只发布最新
+func TestSavedEvents_CancelsPendingEventWhenSupersededWithinOneSecond(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	rel := testutil.RelIn(t, root, "slow-hook.md")
+	rel := testutil.RelIn(t, root, "note.md")
 	topic := &recordingSavedTopic{}
-	events := newSavedEventsForTest(topic, 30*time.Millisecond)
+	events := newSavedEventsForTest(t, topic)
 
 	events.Saved(ctx, rel)
-	events.Processing(ctx, rel)
-	time.Sleep(100 * time.Millisecond)
-	assert.Zero(t, topic.count(), "钩子处理期间不得因兜底超时发布中间内容")
-
-	events.Finalized(ctx, rel)
-	waitForCount(t, topic, 1)
-}
-
-// TestSavedEvents_FinalizedBeforeSavedDoesNotDuplicate 文件链路先终结、后登记时不会重复发布
-func TestSavedEvents_FinalizedBeforeSavedDoesNotDuplicate(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	rel := testutil.RelIn(t, root, "race.md")
-	topic := &recordingSavedTopic{}
-	events := newSavedEventsForTest(topic, 30*time.Millisecond)
-
-	events.Finalized(ctx, rel)
-	waitForCount(t, topic, 1)
-
-	// UpdateNote 中 Save 之后的登记晚于文件事件链路的终结
-	events.Saved(ctx, rel)
-	time.Sleep(100 * time.Millisecond)
-	assert.Equal(t, 1, topic.count(), "迟到的 Saved 登记不应造成第二次通知")
-}
-
-// TestSavedEvents_TimeoutFinalizedByHookDoesNotDuplicate 已被钩子终结的保存不再触发兜底发布
-func TestSavedEvents_TimeoutFinalizedByHookDoesNotDuplicate(t *testing.T) {
-	ctx := context.Background()
-	root := t.TempDir()
-	rel := testutil.RelIn(t, root, "timely.md")
-	topic := &recordingSavedTopic{}
-	events := newSavedEventsForTest(topic, 200*time.Millisecond)
-
-	events.Saved(ctx, rel)
-	events.Finalized(ctx, rel)
 	time.Sleep(300 * time.Millisecond)
-	assert.Equal(t, 1, topic.count())
+	events.Saved(ctx, rel)
+
+	waitForCount(t, topic, 1)
+	time.Sleep(1100 * time.Millisecond)
+	assert.Equal(t, 1, topic.count(), "窗口内的旧事件必须被取消，只发布一次最新状态")
+}
+
+// TestSavedEvents_CancellationChainPublishesOnlyLatest 连续多个事件每次都在前一事件 1 秒内，仅最后一个发布
+func TestSavedEvents_CancellationChainPublishesOnlyLatest(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	rel := testutil.RelIn(t, root, "note.md")
+	topic := &recordingSavedTopic{}
+	events := newSavedEventsForTest(t, topic)
+
+	events.Saved(ctx, rel)
+	time.Sleep(200 * time.Millisecond)
+	events.Saved(ctx, rel)
+	time.Sleep(200 * time.Millisecond)
+	events.Saved(ctx, rel)
+
+	waitForCount(t, topic, 1)
+	time.Sleep(1100 * time.Millisecond)
+	assert.Equal(t, 1, topic.count(), "连续取消后只发布最新一次")
+}
+
+// TestSavedEvents_DuplicateEventsAreDeterministic 重复事件输入结果确定：窗口内重复合并，窗口外重复逐个发布
+func TestSavedEvents_DuplicateEventsAreDeterministic(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	rel := testutil.RelIn(t, root, "note.md")
+
+	// 窗口内重复：单次发布
+	topicA := &recordingSavedTopic{}
+	eventsA := newSavedEventsForTest(t, topicA)
+	eventsA.Saved(ctx, rel)
+	eventsA.Saved(ctx, rel)
+	eventsA.Saved(ctx, rel)
+	waitForCount(t, topicA, 1)
+	time.Sleep(1100 * time.Millisecond)
+	assert.Equal(t, 1, topicA.count())
+
+	// 窗口外重复：逐个发布
+	topicB := &recordingSavedTopic{}
+	eventsB := newSavedEventsForTest(t, topicB)
+	eventsB.Saved(ctx, rel)
+	waitForCount(t, topicB, 1)
+	time.Sleep(1100 * time.Millisecond)
+	eventsB.Saved(ctx, rel)
+	waitForCount(t, topicB, 2)
+}
+
+// TestSavedEvents_EventsSeparatedBeyondOneSecondDoNotCancel 同一笔记相隔超过各自 1 秒取消窗口的事件互不取消，保持实际顺序
+func TestSavedEvents_EventsSeparatedBeyondOneSecondDoNotCancel(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	rel := testutil.RelIn(t, root, "note.md")
+	topic := &recordingSavedTopic{}
+	events := newSavedEventsForTest(t, topic)
+
+	events.Saved(ctx, rel)
+	waitForCount(t, topic, 1)
+
+	time.Sleep(200 * time.Millisecond) // 第一个已发布且超过 1 秒窗口
+	events.Saved(ctx, rel)
+	waitForCount(t, topic, 2)
+
+	got := publishedRelPaths(topic)
+	assert.Equal(t, []string{rel.String(), rel.String()}, got, "超过 1 秒的事件保持实际顺序逐个发布")
+}
+
+// TestSavedEvents_OutputIsSingleOrderedStream 输出单一有序流：事件按实际顺序发布，消费者无需重排
+func TestSavedEvents_OutputIsSingleOrderedStream(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	a := testutil.RelIn(t, root, "a.md")
+	b := testutil.RelIn(t, root, "b.md")
+	c := testutil.RelIn(t, root, "c.md")
+	topic := &recordingSavedTopic{}
+	events := newSavedEventsForTest(t, topic)
+
+	// 快速连续产生多个事件
+	events.Saved(ctx, a)
+	events.Saved(ctx, b)
+	events.Saved(ctx, c)
+
+	waitForCount(t, topic, 3)
+	assert.Equal(t, []string{a.String(), b.String(), c.String()}, publishedRelPaths(topic))
+
+	// 与上一次事件相隔超过 1 秒窗口的后续事件排在其后
+	time.Sleep(1100 * time.Millisecond)
+	events.Saved(ctx, a)
+	waitForCount(t, topic, 4)
+	got := publishedRelPaths(topic)
+	assert.Equal(t, a.String(), got[3])
+}
+
+// TestSavedEvents_RepeatedScenarioIsDeterministic 重复执行同一场景结果确定
+func TestSavedEvents_RepeatedScenarioIsDeterministic(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	a := testutil.RelIn(t, root, "a.md")
+	b := testutil.RelIn(t, root, "b.md")
+
+	runScenario := func() []string {
+		topic := &recordingSavedTopic{}
+		events := newSavedEventsForTest(t, topic)
+		events.Saved(ctx, a)
+		time.Sleep(100 * time.Millisecond)
+		events.Saved(ctx, b)
+		events.Saved(ctx, a) // a 1 秒内再次出现，取消 a 的待发布事件
+		waitForCount(t, topic, 2)
+		time.Sleep(200 * time.Millisecond)
+		return publishedRelPaths(topic)
+	}
+
+	first := runScenario()
+	second := runScenario()
+	assert.Equal(t, first, second)
 }
 
 // TestSavedEvents_DifferentPathsAreIndependent 不同笔记的保存互不干扰
@@ -168,12 +243,29 @@ func TestSavedEvents_DifferentPathsAreIndependent(t *testing.T) {
 	first := testutil.RelIn(t, root, "first.md")
 	second := testutil.RelIn(t, root, "second.md")
 	topic := &recordingSavedTopic{}
-	events := newSavedEventsForTest(topic, time.Minute)
+	events := newSavedEventsForTest(t, topic)
 
 	events.Saved(ctx, first)
 	events.Saved(ctx, second)
-	events.Finalized(ctx, first)
-	events.Finalized(ctx, second)
 
 	waitForCount(t, topic, 2)
+}
+
+// TestSavedEvents_SameNoteCancellationDoesNotAffectOtherNotes 同一笔记取消不影响其他笔记
+func TestSavedEvents_SameNoteCancellationDoesNotAffectOtherNotes(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	a := testutil.RelIn(t, root, "a.md")
+	b := testutil.RelIn(t, root, "b.md")
+	topic := &recordingSavedTopic{}
+	events := newSavedEventsForTest(t, topic)
+
+	events.Saved(ctx, a)
+	events.Saved(ctx, b)
+	time.Sleep(200 * time.Millisecond)
+	events.Saved(ctx, a) // 取消 a 的第一个事件，不影响 b
+
+	waitForCount(t, topic, 2)
+	got := publishedRelPaths(topic)
+	assert.Equal(t, []string{b.String(), a.String()}, got)
 }

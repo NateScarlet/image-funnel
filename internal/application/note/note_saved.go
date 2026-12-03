@@ -9,7 +9,7 @@ import (
 )
 
 // NoteSaved 订阅笔记保存完成事件（支持目录/ID/是否隐藏等条件灵活过滤）。
-// 只消费服务端在全部处理完成后发布的事件，避免读取正在被写入的笔记文件。
+// 只消费固定 1 秒延迟后发布的有序事件流；事件到达时读取磁盘上的最新内容。
 func (h *Handler) NoteSaved(ctx context.Context, filter *shared.NoteFilters) iter.Seq2[*shared.NoteDTO, error] {
 	return func(yield func(*shared.NoteDTO, error) bool) {
 		var filters shared.NoteFilters

@@ -126,9 +126,7 @@ type recordingSavedEvents struct {
 	rels []relpath.Path
 }
 
-func (r *recordingSavedEvents) Saved(_ context.Context, _ relpath.Path)      {}
-func (r *recordingSavedEvents) Processing(_ context.Context, _ relpath.Path) {}
-func (r *recordingSavedEvents) Finalized(_ context.Context, rel relpath.Path) {
+func (r *recordingSavedEvents) Saved(_ context.Context, rel relpath.Path) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.rels = append(r.rels, rel)
@@ -137,7 +135,7 @@ func (r *recordingSavedEvents) Subscribe(_ context.Context) iter.Seq2[*domnote.S
 	return func(func(*domnote.SavedEvent, error) bool) {}
 }
 
-func (r *recordingSavedEvents) finalized() []relpath.Path {
+func (r *recordingSavedEvents) saved() []relpath.Path {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]relpath.Path(nil), r.rels...)

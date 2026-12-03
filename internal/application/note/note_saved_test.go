@@ -26,9 +26,7 @@ type manualSavedEvents struct {
 	ch chan *domnote.SavedEvent
 }
 
-func (m *manualSavedEvents) Saved(_ context.Context, _ relpath.Path)      {}
-func (m *manualSavedEvents) Processing(_ context.Context, _ relpath.Path) {}
-func (m *manualSavedEvents) Finalized(_ context.Context, _ relpath.Path)  {}
+func (m *manualSavedEvents) Saved(_ context.Context, _ relpath.Path) {}
 func (m *manualSavedEvents) Subscribe(ctx context.Context) iter.Seq2[*domnote.SavedEvent, error] {
 	return func(yield func(*domnote.SavedEvent, error) bool) {
 		for {
@@ -144,7 +142,7 @@ func TestNoteSaved_FiltersByNoteID(t *testing.T) {
 }
 
 // TestNoteSaved_ChainPublishesFinalContentOnce 串联真实协调器、主题与订阅：
-// 写入完成后登记，钩子处理并终结，迟到的终结事件不得造成第二次通知
+// 写入完成后登记，1 秒窗口内的重复登记不得造成第二次通知
 func TestNoteSaved_ChainPublishesFinalContentOnce(t *testing.T) {
 	root := t.TempDir()
 	repo := localfs.NewNoteRepository(root)
@@ -154,7 +152,8 @@ func TestNoteSaved_ChainPublishesFinalContentOnce(t *testing.T) {
 
 	topic, closeTopic := pubsub.NewInMemoryTopic[*domnote.SavedEvent]()
 	defer closeTopic()
-	coordinator := NewSavedEvents(topic, time.Minute, zap.NewNop())
+	coordinator, closeSavedEvents := NewSavedEvents(topic, zap.NewNop())
+	defer closeSavedEvents()
 	h := NewHandler(
 		zap.NewNop(),
 		repo,
@@ -180,12 +179,10 @@ func TestNoteSaved_ChainPublishesFinalContentOnce(t *testing.T) {
 	// 等待订阅在事件总线上注册完成（InMemoryTopic 不重放订阅前的事件）
 	time.Sleep(100 * time.Millisecond)
 
-	// 模拟应用层写入完成 → 钩子接手 → 全部写入完成 → 迟到事件
+	// 模拟应用层写入完成 → 1 秒窗口内重复登记
 	require.NoError(t, os.WriteFile(rel.Abs(root), []byte("final content"), 0644))
 	coordinator.Saved(ctx, rel)
-	coordinator.Processing(ctx, rel)
-	coordinator.Finalized(ctx, rel)
-	coordinator.Finalized(ctx, rel)
+	coordinator.Saved(ctx, rel)
 
 	select {
 	case dto := <-results:

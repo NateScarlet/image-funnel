@@ -181,9 +181,10 @@ func main() {
 
 	sessionTopic, _ := pubsub.NewInMemoryTopic[scalar.ID](pubsub.InMemoryTopicWithCapacity(4096))
 	fileChangedTopic, _ := pubsub.NewInMemoryTopic[*domdirectory.FileChangedEvent](pubsub.InMemoryTopicWithCapacity(65536))
-	// 笔记保存完成事件在服务端全部处理（含钩子回写）结束后发布，供 noteSaved 订阅消费
+	// 笔记保存完成事件固定 1 秒延迟后发布，输出单一有序流，供 noteSaved 订阅消费
 	noteSavedTopic, _ := pubsub.NewInMemoryTopic[*note.SavedEvent](pubsub.InMemoryTopicWithCapacity(4096))
-	savedEvents := appnote.NewSavedEvents(noteSavedTopic, appnote.DefaultSavedEventTimeout, logger)
+	savedEvents, closeSavedEvents := appnote.NewSavedEvents(noteSavedTopic, logger)
+	defer closeSavedEvents()
 	prCreatedTopic, _ := pubsub.NewInMemoryTopic[*pairing.Request](pubsub.InMemoryTopicWithCapacity(1024))
 	prResolvedTopic, _ := pubsub.NewInMemoryTopic[*pairing.RequestResolvedEvent](pubsub.InMemoryTopicWithCapacity(1024))
 	deviceSavedTopic, _ := pubsub.NewInMemoryTopic[*ddevice.Device]()

@@ -31,7 +31,7 @@ func (h *Handler) UpdateNote(ctx context.Context, id scalar.ID, content string) 
 		return err
 	}
 
-	// 写入完成后登记保存完成事件，由钩子链路终结后统一发布
+	// 写入完成后登记保存完成事件：固定 1 秒后发布，不等待钩子链路
 	n, err := h.service.Read(ctx, id)
 	if err != nil {
 		return err

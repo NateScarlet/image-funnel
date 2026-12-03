@@ -37,7 +37,7 @@ type Deps struct {
 	ImageRepo          image.Repository
 	DirRepo            directory.Repository
 	NotificationSender shared.NotificationSender
-	// SavedEvents 笔记保存完成事件端口：钩子链路全部写入完成后据此终结并发布
+	// SavedEvents 笔记保存完成事件端口：每次实际笔记文件保存据此登记，固定 1 秒后发布有序事件
 	SavedEvents domnote.SavedEvents
 }
 
