@@ -51,12 +51,13 @@ type Recorder struct {
 	logPath   string
 	baseDir   string
 	logger    *zap.Logger
+	salt      string
 	mu        sync.Mutex
 }
 
 // NewRecorder 在 dataRoot 下建立 samples.jsonl；baseDir 用于把样本中的根相对路径解析为绝对路径。
 // dataRoot 由装配方给定为 <DataDir>/training-samples-v2。
-func NewRecorder(dataRoot string, baseDir string, generator SampleImageGenerator, prompts PromptReader, logger *zap.Logger) (*Recorder, error) {
+func NewRecorder(dataRoot string, baseDir string, generator SampleImageGenerator, prompts PromptReader, salt string, logger *zap.Logger) (*Recorder, error) {
 	if err := os.MkdirAll(dataRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("create sample archive directory: %w", err)
 	}
@@ -66,6 +67,7 @@ func NewRecorder(dataRoot string, baseDir string, generator SampleImageGenerator
 		logPath:   filepath.Join(dataRoot, "samples.jsonl"),
 		baseDir:   baseDir,
 		logger:    logger,
+		salt:      salt,
 	}, nil
 }
 
@@ -112,7 +114,7 @@ func (r *Recorder) Record(ctx context.Context, sample *session.Sample) error {
 		zap.Stringer("imageID", sample.ImageID),
 	)
 
-	line, err := json.Marshal(Record{
+	line, err := json.Marshal(ScrubRecord(Record{
 		ImageID:          sample.ImageID.String(),
 		DirectoryID:      sample.DirectoryID.String(),
 		SessionID:        sample.SessionID.String(),
@@ -123,7 +125,7 @@ func (r *Recorder) Record(ctx context.Context, sample *session.Sample) error {
 		BaselineCIDs:     baselineCIDs,
 		BaselineImageIDs: baselineIDs,
 		Fingerprint:      fingerprint,
-	})
+	}, r.salt))
 	if err != nil {
 		return fmt.Errorf("encode training sample: %w", err)
 	}

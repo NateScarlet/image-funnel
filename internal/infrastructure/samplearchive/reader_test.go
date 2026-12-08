@@ -14,6 +14,7 @@ import (
 	"main/internal/infrastructure/samplearchive"
 	"main/internal/scalar"
 	"main/internal/shared"
+	"main/internal/shared/scrubmarker"
 
 	"go.uber.org/zap"
 )
@@ -23,6 +24,7 @@ func TestReadRecords_ReturnsEveryEvent(t *testing.T) {
 	recorder, err := samplearchive.NewRecorder(dataRoot, dataRoot,
 		&fakeSampleImageGenerator{candidateCID: "B-candidate", baselineCIDs: []string{"B-base"}},
 		&fakePromptReader{},
+		"00112233445566778899aabbccddeeff",
 		zap.NewNop(),
 	)
 	require.NoError(t, err)
@@ -69,6 +71,50 @@ func TestLatestPerImage_KeepsMaxTimestamp(t *testing.T) {
 	require.Len(t, latest, 2)
 	assert.Equal(t, "a", latest[0].ImageID)
 	assert.Equal(t, 2, latest[0].Round, "同一图片跨轮次只保留最后决策，其基准集合即该次 Mark 当下的参照")
+}
+
+func TestLatestPerImageAfterScrubbingKeepsOriginalSemantics(t *testing.T) {
+	base := time.Date(2026, 11, 18, 3, 0, 0, 0, time.UTC)
+	originalImageID := "img:1700000000000000000:" + scrubmarker.Wrap("主题/风景/a.png")
+	const salt = "00112233445566778899aabbccddeeff"
+
+	first := samplearchive.Record{ImageID: originalImageID, Round: 1, Timestamp: base, SessionID: "session-1"}
+	latestOriginal := samplearchive.Record{ImageID: originalImageID, Round: 2, Timestamp: base.Add(time.Hour), SessionID: "session-1"}
+	firstScrubbed := samplearchive.ScrubRecord(first, salt)
+	latestScrubbed := samplearchive.ScrubRecord(latestOriginal, salt)
+
+	latest := samplearchive.LatestPerImage([]samplearchive.Record{firstScrubbed, latestScrubbed})
+	require.Len(t, latest, 1)
+	assert.Equal(t, firstScrubbed.ImageID, latest[0].ImageID)
+	assert.Equal(t, 2, latest[0].Round)
+	assert.Equal(t, latestScrubbed, latest[0])
+}
+
+func TestSplitAndGroupKeyAfterScrubbingKeepSessionGrouping(t *testing.T) {
+	base := time.Date(2026, 11, 18, 3, 0, 0, 0, time.UTC)
+	const salt = "00112233445566778899aabbccddeeff"
+	scrub := func(record samplearchive.Record) samplearchive.Record { return samplearchive.ScrubRecord(record, salt) }
+
+	originalSessionOneA := samplearchive.Record{ImageID: "img:1:" + scrubmarker.Wrap("a"), DirectoryID: "dir:" + scrubmarker.Wrap("topic"), SessionID: "s1", Timestamp: base}
+	originalSessionOneB := samplearchive.Record{ImageID: "img:2:" + scrubmarker.Wrap("b"), DirectoryID: "dir:" + scrubmarker.Wrap("topic"), SessionID: "s1", Timestamp: base}
+	originalSessionTwoA := samplearchive.Record{ImageID: "img:3:" + scrubmarker.Wrap("c"), SessionID: "s2", Timestamp: base}
+	originalSessionTwoB := samplearchive.Record{ImageID: "img:4:" + scrubmarker.Wrap("d"), SessionID: "s2", Timestamp: base}
+
+	originals := []samplearchive.Record{originalSessionOneA, originalSessionOneB, originalSessionTwoA, originalSessionTwoB}
+	scrubbed := []samplearchive.Record{scrub(originalSessionOneA), scrub(originalSessionOneB), scrub(originalSessionTwoA), scrub(originalSessionTwoB)}
+	for i := range originals {
+		assert.Equal(t, samplearchive.GroupKey(originals[i]), samplearchive.GroupKey(scrubbed[i]))
+	}
+
+	train, test := samplearchive.Split(scrubbed, 0.5)
+	for _, rec := range test {
+		assert.Equal(t, "s1", rec.SessionID, "同一会话必须同侧")
+	}
+	for _, rec := range train {
+		assert.Equal(t, "s2", rec.SessionID, "同一会话必须同侧")
+	}
+	assert.Len(t, train, 2)
+	assert.Len(t, test, 2)
 }
 
 func TestSplit_KeepsSameSessionOnSameSide(t *testing.T) {

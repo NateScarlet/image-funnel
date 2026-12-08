@@ -286,6 +286,10 @@ func main() {
 		if err != nil {
 			logger.Fatal("failed to resolve training sample data directory", zap.Error(err))
 		}
+		scrubSalt, err := samplearchive.LoadOrCreateSalt(dataRoot)
+		if err != nil {
+			logger.Fatal("failed to initialize training sample scrub salt", zap.Error(err))
+		}
 		// 采样与钩子共用一个点名 logger：设置 IMAGE_FUNNEL_DEBUG_LOGGERS=commit-pipeline
 		// 即可通过通用机制只打开这条流水线的 Debug 耗时日志，不影响其它 logger。
 		pipelineLogger := logger.Named(commitPipelineLoggerName)
@@ -295,7 +299,7 @@ func main() {
 			decoder := samplearchive.NewCommitImageDecoder(cfg.AbsRootDir)
 			union := samplearchive.NewRegionUnion()
 			generator := samplearchive.NewInProcessSampleGenerator(dataRoot, decoder, union, pipelineLogger)
-			return samplearchive.NewRecorder(dataRoot, cfg.AbsRootDir, generator, samplearchive.PNGPromptReader{}, pipelineLogger)
+			return samplearchive.NewRecorder(dataRoot, cfg.AbsRootDir, generator, samplearchive.PNGPromptReader{}, scrubSalt, pipelineLogger)
 		})
 		asyncPipeline := session.NewAsyncCommitPipeline(pipelineCtx, recorderFactory, hookRunner, dirSvc, pipelineLogger)
 		commitPipeline = asyncPipeline

@@ -32,8 +32,8 @@ func TestScrubStringReplacesOnlyMarkedIntervals(t *testing.T) {
 	input := "失败于 " + dirID + " 与 " + imgID + "，line=42"
 	result := scrubString(input, testSalt)
 
-	assert.Contains(t, result, "dir:!"+pseudonymize("subdir/风景", testSalt))
-	assert.Contains(t, result, "img:1700000000000000000:!"+pseudonymize("subdir/风景/a.png", testSalt))
+	assert.Contains(t, result, "dir:!"+scrubmarker.Pseudonymize("subdir/风景", testSalt))
+	assert.Contains(t, result, "img:1700000000000000000:!"+scrubmarker.Pseudonymize("subdir/风景/a.png", testSalt))
 	assert.Contains(t, result, "失败于 ")
 	assert.Contains(t, result, "，line=42")
 	assert.NotContains(t, result, "风景")
@@ -82,15 +82,15 @@ func TestBuildEventIncludesSaltForRestoration(t *testing.T) {
 	salt, ok := extra["scrubSalt"].(string)
 	require.True(t, ok)
 	assert.Len(t, salt, 32)
-	assert.Contains(t, string(data), "dir:!"+pseudonymize("subdir/风景", salt))
+	assert.Contains(t, string(data), "dir:!"+scrubmarker.Pseudonymize("subdir/风景", salt))
 }
 
 func TestScrubValueScansMarkersInUnknownStructures(t *testing.T) {
 	input := map[string]any{
-		"message":          "see " + scrubmarker.Wrap("a-b\\c.png"),
+		"message":           "see " + scrubmarker.Wrap("a-b\\c.png"),
 		"arbitraryNewField": "前缀 " + scrubmarker.Wrap("new/server/defined/path") + " 后缀",
-		"stack":            []any{"render", "file.ts:12"},
-		"scrubSalt":        testSalt,
+		"stack":             []any{"render", "file.ts:12"},
+		"scrubSalt":         testSalt,
 	}
 	result := scrubValue(input, testSalt).(map[string]any)
 

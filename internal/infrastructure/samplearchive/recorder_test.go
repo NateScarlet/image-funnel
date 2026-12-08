@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	domdirectory "main/internal/domain/directory"
+	domimage "main/internal/domain/image"
 	"main/internal/domain/session"
 	"main/internal/infrastructure/samplearchive"
 	"main/internal/scalar"
@@ -46,7 +51,7 @@ func (f *fakePromptReader) Prompt(string) []byte { return f.data }
 func newTestRecorder(t *testing.T, generator samplearchive.SampleImageGenerator) (*samplearchive.Recorder, string) {
 	t.Helper()
 	dataRoot := t.TempDir()
-	recorder, err := samplearchive.NewRecorder(dataRoot, dataRoot, generator, &fakePromptReader{data: []byte(`{"prompt":"hello"}`)}, zap.NewNop())
+	recorder, err := samplearchive.NewRecorder(dataRoot, dataRoot, generator, &fakePromptReader{data: []byte(`{"prompt":"hello"}`)}, "00112233445566778899aabbccddeeff", zap.NewNop())
 	require.NoError(t, err)
 	return recorder, dataRoot
 }
@@ -62,6 +67,72 @@ func readRecordLines(t *testing.T, dataRoot string) []map[string]any {
 		records = append(records, record)
 	}
 	return records
+}
+
+func TestRecorder_Record_ScrubsIdentifiersBeforeWriting(t *testing.T) {
+	generator := &fakeSampleImageGenerator{
+		candidateCID: "B-candidate",
+		baselineCIDs: []string{"B-baseline"},
+	}
+	recorder, dataRoot := newTestRecorder(t, generator)
+
+	dirRelPath := testutil.Rel(t, "主题/风景")
+	directoryID := domdirectory.FromRepository(dirRelPath).ID().String()
+	sourceRelPath := testutil.Rel(t, "主题/风景/a.png")
+	modTime := time.Date(2026, 11, 18, 3, 0, 0, 123, time.UTC)
+	imageID := domimage.FromRelPath("a.png", sourceRelPath, scalar.ToID(directoryID), 0, modTime, nil, 0, 0).ID().String()
+	baselineRelPath := testutil.Rel(t, "主题/风景/b.png")
+	baselineImageID := domimage.FromRelPath("b.png", baselineRelPath, scalar.ToID(directoryID), 0, modTime, nil, 0, 0).ID().String()
+	sessionID := scalar.NewID().String()
+	timestamp := time.Date(2026, 11, 18, 3, 4, 5, 678, time.UTC)
+
+	require.NoError(t, recorder.Record(context.Background(), &session.Sample{
+		ImageID:       scalar.ToID(imageID),
+		DirectoryID:   scalar.ToID(directoryID),
+		SessionID:     scalar.ToID(sessionID),
+		Round:         3,
+		Action:        shared.ImageActionReject,
+		Timestamp:     timestamp,
+		SourceRelPath: sourceRelPath,
+		Baselines:     []session.SampleImage{{ID: scalar.ToID(baselineImageID), RelPath: baselineRelPath}},
+	}))
+
+	raw, err := os.ReadFile(filepath.Join(dataRoot, "samples.jsonl"))
+	require.NoError(t, err)
+	rawContent := string(raw)
+	assert.NotContains(t, rawContent, "主题/风景")
+	assert.NotContains(t, rawContent, "a.png")
+	assert.NotContains(t, rawContent, "b.png")
+
+	records := readRecordLines(t, dataRoot)
+	require.Len(t, records, 1)
+	record := records[0]
+
+	imageIDPattern := regexp.MustCompile(`^img:[0-9]+:!r[0-9a-f]{16}$`)
+	directoryIDPattern := regexp.MustCompile(`^dir:!r[0-9a-f]{16}$`)
+	scrubbedImageID, ok := record["imageId"].(string)
+	require.True(t, ok)
+	assert.Regexp(t, imageIDPattern, scrubbedImageID)
+	assert.Contains(t, scrubbedImageID, fmt.Sprintf("img:%d:", modTime.UnixNano()))
+
+	scrubbedDirectoryID, ok := record["directoryId"].(string)
+	require.True(t, ok)
+	assert.Regexp(t, directoryIDPattern, scrubbedDirectoryID)
+
+	baselineImageIDs, ok := record["baselineImageIds"].([]any)
+	require.True(t, ok)
+	require.Len(t, baselineImageIDs, 1)
+	scrubbedBaselineImageID, ok := baselineImageIDs[0].(string)
+	require.True(t, ok)
+	assert.Regexp(t, imageIDPattern, scrubbedBaselineImageID)
+
+	assert.Equal(t, sessionID, record["sessionId"])
+	assert.Equal(t, float64(3), record["round"])
+	assert.Equal(t, "REJECT", record["action"])
+	assert.Equal(t, timestamp.Format(time.RFC3339Nano), record["timestamp"])
+	assert.Equal(t, "B-candidate", record["candidateCid"])
+	assert.Equal(t, []any{"B-baseline"}, record["baselineCids"])
+	assert.Equal(t, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", record["fingerprint"])
 }
 
 func TestRecorder_Record_AppendsRecordReferencingCandidateAndBaselineCIDs(t *testing.T) {
@@ -143,6 +214,67 @@ func TestRecorder_Record_AppendsOneRecordPerSample(t *testing.T) {
 	assert.Len(t, readRecordLines(t, dataRoot), 2)
 }
 
+func TestLoadOrCreateSaltIsStableRandomHexOutsideArchive(t *testing.T) {
+	archiveRoot := t.TempDir()
+	firstSalt, err := samplearchive.LoadOrCreateSalt(archiveRoot)
+	require.NoError(t, err)
+
+	saltPath := samplearchive.SaltPath(archiveRoot)
+	assert.Equal(t, filepath.Join(filepath.Dir(archiveRoot), filepath.Base(archiveRoot)+".salt"), saltPath)
+	assert.NotEqual(t, archiveRoot, filepath.Dir(saltPath))
+	assert.Regexp(t, regexp.MustCompile(`^[0-9a-f]+$`), firstSalt)
+	assert.NotEmpty(t, firstSalt)
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(saltPath)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+
+	secondSalt, err := samplearchive.LoadOrCreateSalt(archiveRoot)
+	require.NoError(t, err)
+	assert.Equal(t, firstSalt, secondSalt)
+	saltOnDisk, err := os.ReadFile(saltPath)
+	require.NoError(t, err)
+	assert.Equal(t, []byte(firstSalt), saltOnDisk)
+}
+
+func TestLoadOrCreateSaltEnsuresPermissions(t *testing.T) {
+	archiveRoot := t.TempDir()
+	saltPath := samplearchive.SaltPath(archiveRoot)
+	require.NoError(t, os.WriteFile(saltPath, []byte("00112233445566778899aabbccddeeff"), 0o644))
+	require.NoError(t, os.Chmod(saltPath, 0o644))
+
+	_, err := samplearchive.LoadOrCreateSalt(archiveRoot)
+	require.NoError(t, err)
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(saltPath)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+}
+
+func TestLoadOrCreateSaltRejectsInvalidHexWithSaltPath(t *testing.T) {
+	archiveRoot := t.TempDir()
+	saltPath := samplearchive.SaltPath(archiveRoot)
+	require.NoError(t, os.WriteFile(saltPath, []byte("not-hex"), 0o600))
+
+	_, err := samplearchive.LoadOrCreateSalt(archiveRoot)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), saltPath)
+}
+
+func TestLoadOrCreateSaltUnavailableFailsWithSaltPath(t *testing.T) {
+	archiveRoot := t.TempDir()
+	saltPath := samplearchive.SaltPath(archiveRoot)
+	require.NoError(t, os.Mkdir(saltPath, 0o755))
+
+	_, err := samplearchive.LoadOrCreateSalt(archiveRoot)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), saltPath)
+}
+
 func TestRecorder_Record_GeneratorErrorPropagatesWithoutAppending(t *testing.T) {
 	recorder, dataRoot := newTestRecorder(t, &fakeSampleImageGenerator{err: errors.New("magick failed")})
 
@@ -158,7 +290,7 @@ func TestRecorder_Record_LogsStageDurations(t *testing.T) {
 	dataRoot := t.TempDir()
 	recorder, err := samplearchive.NewRecorder(dataRoot, dataRoot,
 		&fakeSampleImageGenerator{candidateCID: "B-candidate"},
-		&fakePromptReader{}, zap.New(core),
+		&fakePromptReader{}, "00112233445566778899aabbccddeeff", zap.New(core),
 	)
 	require.NoError(t, err)
 

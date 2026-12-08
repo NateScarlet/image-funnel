@@ -1,9 +1,7 @@
 package sentry
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
 	"strings"
@@ -33,15 +31,8 @@ func newSalt() string { return randomHex(16) }
 
 func newEventID() string { return randomHex(16) }
 
-// pseudonymize 与前端 telemetryScrub 共用同一算法：HMAC-SHA256 取前 8 字节。
-func pseudonymize(value, salt string) string {
-	mac := hmac.New(sha256.New, []byte(salt))
-	_, _ = mac.Write([]byte(value))
-	return hex.EncodeToString(mac.Sum(nil)[:8])
-}
-
 func scrubID(value, salt, prefix string) string {
-	return prefix + pseudonymize(value, salt)
+	return prefix + scrubmarker.Pseudonymize(value, salt)
 }
 
 // scrubString 先应用业务驱动的凭据规则，再扫描标记区间替换为用户数据伪标识。
@@ -58,7 +49,7 @@ func scrubString(value, salt string) string {
 		return groups[1] + "=" + scrubID(groups[2], salt, "cred:")
 	})
 	return scrubmarker.Scan(value, func(data string) string {
-		return "!" + pseudonymize(data, salt)
+		return "!" + scrubmarker.Pseudonymize(data, salt)
 	})
 }
 

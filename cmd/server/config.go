@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"main/internal/domain/sentry"
+	"main/internal/shared/appdir"
 
 	"go.uber.org/zap"
 )
@@ -168,14 +169,10 @@ func loadConfig(logger *zap.Logger, version string) (*Config, error) {
 		}
 	}
 
-	dataDir := os.Getenv("IMAGE_FUNNEL_DATA_DIR")
-	if dataDir == "" {
-		userConfigDir, err := os.UserConfigDir()
-		if err != nil {
-			logger.Warn("failed to get UserConfigDir, fallback to current dir", zap.Error(err))
-			userConfigDir = "."
-		}
-		dataDir = filepath.Join(userConfigDir, "io.github.natescarlet.image-funnel")
+	dataDir, err := appdir.Root()
+	if err != nil {
+		logger.Warn("failed to get UserConfigDir, fallback to current dir", zap.Error(err))
+		dataDir = appdir.RootFromUserConfigDir(".")
 	}
 
 	baseURL := os.Getenv("IMAGE_FUNNEL_BASE_URL")
