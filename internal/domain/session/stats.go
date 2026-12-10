@@ -17,6 +17,17 @@ func (s *Session) currentRoundDone() bool {
 	return s.remainingInRound() <= 0
 }
 
+// countsTowardStats 判断一张已操作的图片是否计入当前统计口径，是 Stats 与 KeptImages 共用的唯一判定：
+// 未被物理移除，且（符合当前筛选条件 或 本会话已提交过）。
+// 这样既能过滤掉因 Update 修改 filter 而被排除的图片，
+// 又能保留 Commit 后 Rating 改变但仍保留在会话中的已操作图片。
+func (s *Session) countsTowardStats(img *image.Image, filterFunc func(*image.Image) bool) bool {
+	if s.removed[img.ID()] {
+		return false
+	}
+	return filterFunc(img) || s.committed[img.ID()]
+}
+
 // Stats 计算会话的统计信息，包括处理进度和各种操作的图片数量
 func (s *Session) Stats() *shared.StatsDTO {
 	var stats shared.StatsDTO
@@ -26,11 +37,6 @@ func (s *Session) Stats() *shared.StatsDTO {
 	filterFunc := s.imageFilterBuilder.Build(util.UnwrapPointer(s.filter))
 
 	for id, action := range s.actions {
-		// 如果该图片已被强制删除，跳过
-		if s.removed != nil && s.removed[id] {
-			continue
-		}
-
 		// 查找对应的图片对象
 		var img *image.Image
 		if idx, ok := s.indexByID[id]; ok {
@@ -42,10 +48,7 @@ func (s *Session) Stats() *shared.StatsDTO {
 			continue
 		}
 
-		// 确保只计算符合当前过滤条件的图片，或者本会话已提交过的图片
-		// 这样既能过滤掉因 Update 修改 filter 而被排除的图片，
-		// 又能保留 Commit 后 Rating 改变但仍保留在会话中的已操作图片。
-		if filterFunc(img) || s.committed[id] {
+		if s.countsTowardStats(img, filterFunc) {
 			switch action {
 			case shared.ImageActionKeep:
 				stats.TotalKept++

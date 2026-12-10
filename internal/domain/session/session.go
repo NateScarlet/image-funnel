@@ -6,6 +6,7 @@ import (
 	"main/internal/domain/relpath"
 	"main/internal/scalar"
 	"main/internal/shared"
+	"main/internal/util"
 	"slices"
 	"sort"
 	"time"
@@ -172,23 +173,45 @@ func (s *Session) knownImages() []*image.Image {
 	return slices.Clone(s.images)
 }
 
-// KeptImages 返回所有已被标记为保留的图片
-func (s *Session) KeptImages(limit, offset int) []*image.Image {
+// sortByFilename 按文件名原地排序，保证分页与基准集合的顺序确定。
+func sortByFilename(images []*image.Image) {
+	sort.Slice(images, func(i, j int) bool {
+		return images[i].Filename() < images[j].Filename()
+	})
+}
 
+// unfilteredKeptImages 返回会话内全部 KEEP 图（排除已物理移除的），按文件名排序，不应用当前筛选条件。
+// 这是 Mark 基准集合所需的原始口径；对外列表口径见 KeptImages。
+func (s *Session) unfilteredKeptImages() []*image.Image {
 	var kept []*image.Image
 	for _, img := range s.images {
-		if s.removed != nil && s.removed[img.ID()] {
+		if s.removed[img.ID()] {
 			continue
 		}
 		if s.actions[img.ID()] == shared.ImageActionKeep {
 			kept = append(kept, img)
 		}
 	}
+	sortByFilename(kept)
+	return kept
+}
 
-	// 按文件名排序，确保分页确定性
-	sort.Slice(kept, func(i, j int) bool {
-		return kept[i].Filename() < kept[j].Filename()
-	})
+// KeptImages 返回与 Stats().TotalKept 同口径的保留图片：
+// 符合当前筛选条件，或本会话已提交过；已被物理移除的图片不返回。
+// 结果按文件名排序，分页是确定的。
+func (s *Session) KeptImages(limit, offset int) []*image.Image {
+	filterFunc := s.imageFilterBuilder.Build(util.UnwrapPointer(s.filter))
+
+	var kept []*image.Image
+	for _, img := range s.images {
+		if s.actions[img.ID()] != shared.ImageActionKeep {
+			continue
+		}
+		if s.countsTowardStats(img, filterFunc) {
+			kept = append(kept, img)
+		}
+	}
+	sortByFilename(kept)
 
 	if offset >= len(kept) {
 		return nil
@@ -210,7 +233,8 @@ func (s *Session) KeptImages(limit, offset int) []*image.Image {
 // 基准在 Mark 当下从会话状态读取，不从回收站推断；当前图若曾被判 KEEP，这次被重新标记时
 // 必须排除，否则会出现「拿自己和自己比」的样本。
 func (s *Session) baselinesForMark(currentID scalar.ID) []SampleImage {
-	kept := s.KeptImages(-1, 0)
+	// 基准取原始 KEEP 集合，不受当前筛选条件影响：Mark 当下会话内所有 KEEP 图都算基准。
+	kept := s.unfilteredKeptImages()
 	baselines := make([]SampleImage, 0, len(kept))
 	for _, img := range kept {
 		if img.ID() == currentID {
