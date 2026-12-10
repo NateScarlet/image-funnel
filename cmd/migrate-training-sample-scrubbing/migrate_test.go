@@ -351,12 +351,6 @@ func TestMigrateRejectsFormatNotMatchingV2(t *testing.T) {
 	}
 }
 
-func TestDefaultDataRootUsesImageFunnelDataDir(t *testing.T) {
-	dataRoot := t.TempDir()
-	t.Setenv("IMAGE_FUNNEL_DATA_DIR", dataRoot)
-	assert.Equal(t, dataRoot, defaultDataRoot())
-}
-
 func createMigrationArchive(t *testing.T, dataRoot string) (archiveRoot, samplePath string) {
 	t.Helper()
 	archiveRoot = filepath.Join(dataRoot, "training-samples-v2")

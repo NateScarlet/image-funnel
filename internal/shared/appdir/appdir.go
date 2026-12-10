@@ -27,3 +27,12 @@ func Root() (string, error) {
 func RootFromUserConfigDir(userConfigDir string) string {
 	return filepath.Join(userConfigDir, directoryName)
 }
+
+// DefaultRoot 返回命令行工具的默认数据目录；解析失败时退化为相对路径的应用目录名。
+func DefaultRoot() string {
+	root, err := Root()
+	if err != nil {
+		return RootFromUserConfigDir(".")
+	}
+	return root
+}

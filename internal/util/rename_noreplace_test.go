@@ -1,4 +1,4 @@
-package main
+package util
 
 import (
 	"os"
@@ -16,7 +16,7 @@ func TestRenameNoReplaceDoesNotOverwriteExistingDestination(t *testing.T) {
 	require.NoError(t, os.WriteFile(oldPath, []byte("source"), 0o644))
 	require.NoError(t, os.WriteFile(newPath, []byte("existing"), 0o644))
 
-	err := renameNoReplace(oldPath, newPath)
+	err := RenameNoReplace(oldPath, newPath)
 	require.Error(t, err)
 
 	oldContent, readErr := os.ReadFile(oldPath)

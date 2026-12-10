@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"main/internal/infrastructure/samplearchive"
-	"main/internal/shared/appdir"
+	"main/internal/util"
 )
 
 var allowedRecordFields = map[string]struct{}{
@@ -173,12 +173,12 @@ func migrateFile(samplePath, salt string, whatIf bool) (recordsChanged int, fiel
 		return 0, 0, fmt.Errorf("check backup sample archive %s: %w", backupPath, err)
 	}
 
-	if err := renameNoReplace(samplePath, backupPath); err != nil {
+	if err := util.RenameNoReplace(samplePath, backupPath); err != nil {
 		return 0, 0, fmt.Errorf("backup sample archive %s to %s: %w", samplePath, backupPath, err)
 	}
-	if err := renameNoReplace(temporaryName, samplePath); err != nil {
+	if err := util.RenameNoReplace(temporaryName, samplePath); err != nil {
 		renameErr := fmt.Errorf("replace sample archive %s from %s: %w", samplePath, temporaryName, err)
-		restoreErr := renameNoReplace(backupPath, samplePath)
+		restoreErr := util.RenameNoReplace(backupPath, samplePath)
 		if restoreErr != nil {
 			return 0, 0, errors.Join(renameErr, fmt.Errorf("restore original sample archive %s from %s: %w", samplePath, backupPath, restoreErr))
 		}
@@ -353,12 +353,4 @@ func migrationChangedFields(original, scrubbed samplearchive.Record) int {
 		changed++
 	}
 	return changed
-}
-
-func defaultDataRoot() string {
-	dataRoot, err := appdir.Root()
-	if err != nil {
-		return appdir.RootFromUserConfigDir(".")
-	}
-	return dataRoot
 }
