@@ -7,9 +7,11 @@
       class="round-flash-surface"
       :session
       :undoing="undoing"
+      :reordering="reordering"
       @show-update-session-modal="updateSessionDialog.open()"
       @show-commit-modal="handleCommit"
       @undo="undo"
+      @reorder-by-similarity="reorderBySimilarity"
     >
       <template #extra>
         <div class="mr-4 flex items-center gap-3">
@@ -301,7 +303,11 @@ import { ref, computed, useTemplateRef, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import mutate from "../graphql/utils/mutate";
-import { UndoDocument, ImageAction } from "../graphql/generated";
+import {
+  UndoDocument,
+  ImageAction,
+  ReorderSessionBySimilarityDocument,
+} from "../graphql/generated";
 import ImageViewer from "../components/ImageViewer.vue";
 import SessionHeader from "../components/SessionHeader.vue";
 import SessionActions from "../components/SessionActions.vue";
@@ -369,6 +375,20 @@ const loading = computed(() => loadingCount.value > 0);
 const commitDialog = useModalDialog();
 const updateSessionDialog = useModalDialog();
 const undoing = ref(false);
+const reordering = ref(false);
+
+// 显式按相似度重排本轮并开启新一轮；请求进行中时菜单项禁用
+async function reorderBySimilarity() {
+  if (reordering.value) return;
+  reordering.value = true;
+  try {
+    await mutate(ReorderSessionBySimilarityDocument, {
+      variables: { input: { sessionId: sessionId.value } },
+    });
+  } finally {
+    reordering.value = false;
+  }
+}
 
 // 提交成功结果需在弹窗中短暂展示后关闭，关闭时机由本视图掌控
 function handleCommitCommitted() {

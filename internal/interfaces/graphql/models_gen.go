@@ -352,6 +352,19 @@ type RenameDirectoryPayload struct {
 	ClientMutationID *string              `json:"clientMutationId,omitempty"`
 }
 
+// 按图片内容相似度重排当前轮并开启新一轮
+type ReorderSessionBySimilarityInput struct {
+	// 会话ID
+	SessionID        scalar.ID `json:"sessionId"`
+	ClientMutationID *string   `json:"clientMutationId,omitempty"`
+}
+
+type ReorderSessionBySimilarityPayload struct {
+	// 重排后的会话对象
+	Session          *shared.SessionDTO `json:"session"`
+	ClientMutationID *string            `json:"clientMutationId,omitempty"`
+}
+
 // 发送通知的输入参数
 type SendNotificationInput struct {
 	// 客户端唯一标签（UUID 或 <UUID>.<后缀>），同标签将替换已有通知。未指定时由服务端自动生成

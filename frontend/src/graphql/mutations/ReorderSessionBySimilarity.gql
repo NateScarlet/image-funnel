@@ -1,0 +1,8 @@
+mutation ReorderSessionBySimilarity($input: ReorderSessionBySimilarityInput!) {
+  reorderSessionBySimilarity(input: $input) {
+    session {
+      ...Session
+    }
+    clientMutationId
+  }
+}

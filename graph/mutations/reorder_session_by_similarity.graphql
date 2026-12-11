@@ -1,0 +1,19 @@
+"按图片内容相似度重排当前轮并开启新一轮"
+input ReorderSessionBySimilarityInput {
+  "会话ID"
+  sessionId: ID!
+  clientMutationId: String
+}
+
+type ReorderSessionBySimilarityPayload {
+  "重排后的会话对象"
+  session: Session!
+  clientMutationId: String
+}
+
+extend type Mutation {
+  "按图片内容相似度重排当前轮并开启新一轮"
+  reorderSessionBySimilarity(
+    input: ReorderSessionBySimilarityInput!
+  ): ReorderSessionBySimilarityPayload!
+}

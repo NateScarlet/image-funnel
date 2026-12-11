@@ -4,6 +4,7 @@ import (
 	"context"
 
 	appimage "main/internal/application/image"
+	"main/internal/domain/image"
 	"main/internal/domain/session"
 	"main/internal/pubsub"
 	"main/internal/scalar"
@@ -27,6 +28,7 @@ type Handler struct {
 	sessionService      *session.Service
 	dtoFactory          *DTOFactory
 	imageDTOFactory     *appimage.DTOFactory
+	imageSimilarity     image.Similarity
 	logger              *zap.Logger
 	lastSessionSaver    LastSessionSaver
 	sessionSavedSub     pubsub.Topic[scalar.ID]
@@ -37,6 +39,7 @@ func NewHandler(
 	sessionService *session.Service,
 	dtoFactory *DTOFactory,
 	imageDTOFactory *appimage.DTOFactory,
+	imageSimilarity image.Similarity,
 	logger *zap.Logger,
 	lastSessionSaver LastSessionSaver,
 	sessionSavedSub pubsub.Topic[scalar.ID],
@@ -46,6 +49,7 @@ func NewHandler(
 		sessionService:      sessionService,
 		dtoFactory:          dtoFactory,
 		imageDTOFactory:     imageDTOFactory,
+		imageSimilarity:     imageSimilarity,
 		logger:              logger,
 		lastSessionSaver:    lastSessionSaver,
 		sessionSavedSub:     sessionSavedSub,

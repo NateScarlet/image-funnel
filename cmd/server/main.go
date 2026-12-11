@@ -317,6 +317,7 @@ func main() {
 
 	sessionService, sessionCleanup := session.NewService(sessionRepo, metadataRepo, imageRepo, fileChangedTopic, metadataUpdatedTopic, dirSvc, logger, sessionTopic, cfg.AbsRootDir, imageFilterBuilder, commitPipeline)
 	defer sessionCleanup()
+	imageSimilarity := stdimage.NewSimilarity(cfg.AbsRootDir)
 
 	// 系统处理 GraphQL mutation (用户的写入交互行为) 起，在设定的闲置时间内阻止系统休眠，避免在其他设备使用时本机休眠断开连接
 	sleepGuard, stopSleepGuard := winsleep.NewGuard(cfg.IdleThreshold, logger)
@@ -341,6 +342,7 @@ func main() {
 		sessionService,
 		sessionDTOFactory,
 		imageDTOFactory,
+		imageSimilarity,
 		safeLogger,
 		dirSvc,
 		sessionTopic,

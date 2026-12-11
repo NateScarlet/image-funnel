@@ -56,12 +56,6 @@ func (s *Session) NextRound(filter *shared.ImageFilters, filteredImages []*image
 	members := make([]*image.Image, len(filteredImages))
 	copy(members, filteredImages)
 
-	// 保存当前状态到撤销栈，以便撤销换轮操作
-	prevQueue := s.queue
-	prevFilter := s.filter
-	prevRound := s.currentRound
-	prevIdx := s.currentIdx
-
 	// 按照操作耗时排序，耗时短的排在前面
 	// 如果耗时相同，保持原有的相对顺序（sort.SliceStable）
 	sort.SliceStable(members, func(i, j int) bool {
@@ -71,14 +65,28 @@ func (s *Session) NextRound(filter *shared.ImageFilters, filteredImages []*image
 	// 避免连续出现同一张图片
 	// 如果排序后的第一张是上一轮正在看或最后看的那一张，则将它放到第二张
 	var lastImage *image.Image
-	if prevIdx < len(prevQueue) {
-		lastImage = s.images[prevQueue[prevIdx]]
-	} else if len(prevQueue) > 0 {
-		lastImage = s.images[prevQueue[len(prevQueue)-1]]
+	if s.currentIdx < len(s.queue) {
+		lastImage = s.images[s.queue[s.currentIdx]]
+	} else if len(s.queue) > 0 {
+		lastImage = s.images[s.queue[len(s.queue)-1]]
 	}
 	if lastImage != nil && len(members) > 1 && members[0].ID() == lastImage.ID() {
 		members[0], members[1] = members[1], members[0]
 	}
+
+	// 自动换轮的撤销会级联到触发它的那次标记：撤销后回到标记前的状态。
+	return s.openRound(filter, members, true)
+}
+
+// openRound 以给定成员顺序开启新一轮。
+// chainUndoOnRoundEnd 决定撤销时是否在恢复到本轮末尾后继续撤销上一项：
+// 自动换轮需要级联，显式操作（如按相似度重排）只撤销自己这一步。
+func (s *Session) openRound(filter *shared.ImageFilters, members []*image.Image, chainUndoOnRoundEnd bool) error {
+	// 保存当前状态到撤销栈，以便撤销换轮操作
+	prevQueue := s.queue
+	prevFilter := s.filter
+	prevRound := s.currentRound
+	prevIdx := s.currentIdx
 
 	s.undoStack = append(s.undoStack, func() {
 		s.queue = prevQueue
@@ -88,7 +96,7 @@ func (s *Session) NextRound(filter *shared.ImageFilters, filteredImages []*image
 		s.updatedAt = time.Now()
 
 		// 检查是否刚刚恢复到了某一轮的末尾 (currentIdx >= len)
-		if s.currentIdx >= len(s.queue) && len(s.undoStack) > 0 {
+		if chainUndoOnRoundEnd && s.currentIdx >= len(s.queue) && len(s.undoStack) > 0 {
 			nextFunc := s.undoStack[len(s.undoStack)-1]
 			s.undoStack = s.undoStack[:len(s.undoStack)-1]
 			nextFunc()
