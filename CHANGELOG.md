@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.12.0](https://github.com/NateScarlet/image-funnel/compare/v1.11.0...v1.12.0) (2026-12-12)
+
+
+### Features
+
+* **session:** group similarity reorder by shared changed blocks ([43f2045](https://github.com/NateScarlet/image-funnel/commit/43f2045f1ef2cc2cca4d40f214b282b4143bfa0d)), closes [#221](https://github.com/NateScarlet/image-funnel/issues/221)
+* **session:** reorder current round by image similarity ([841cdd8](https://github.com/NateScarlet/image-funnel/commit/841cdd8d7f63d099e49ae270d5dfd54888b192e1)), closes [#220](https://github.com/NateScarlet/image-funnel/issues/220)
+* **training-samples:** add baseline migration for archived samples ([4dbc72b](https://github.com/NateScarlet/image-funnel/commit/4dbc72b38039f7cd7a8db66b8659c1d633222a18))
+
+
+### Bug Fixes
+
+* **frontend:** should show directory search box while more pages exist ([4de207d](https://github.com/NateScarlet/image-funnel/commit/4de207de9dd490dbeeb9eed9de592ac6d89b5de9)), closes [#222](https://github.com/NateScarlet/image-funnel/issues/222)
+* **session:** should list only kept images counted by stats ([d28675b](https://github.com/NateScarlet/image-funnel/commit/d28675bf90e8fe9e67fd67c44fa6772ad9a00563)), closes [#218](https://github.com/NateScarlet/image-funnel/issues/218)
+
 ## [1.11.0](https://github.com/NateScarlet/image-funnel/compare/v1.10.0...v1.11.0) (2026-12-09)
 
 
