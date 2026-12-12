@@ -52,8 +52,8 @@
         :directory="currentDirectory"
       />
 
-      <!-- 当有搜索关键字或可选目录大于5个时显示搜索框，防止输入过程中因结果变少导致搜索框消失 -->
-      <div v-if="searchQuery || searchableItems.length > 5" class="mb-4">
+      <!-- 当有搜索关键字、可选目录大于5个或还有下一页时显示搜索框，防止输入过程中因结果变少导致搜索框消失 -->
+      <div v-if="searchQuery || searchableItems.length > 5 || hasNextPage" class="mb-4">
         <input
           v-model="searchQuery"
           name="search"

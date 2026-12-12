@@ -11,6 +11,7 @@ import { createDirectorySortKey } from "@/utils/directoryOrder";
 // #region Mock Setup
 const mocks = vi.hoisted(() => ({
   directories: undefined as unknown as Ref<PositionedDirectory[]>,
+  hasNextPage: undefined as unknown as Ref<boolean>,
   statsById: {} as Record<string, DirectoryStatsFragment | undefined>,
 }));
 
@@ -21,7 +22,9 @@ vi.mock("@/composables/useDirectories", () => ({
       return mocks.directories;
     },
     currentDirectory: ref(undefined),
-    hasNextPage: ref(false),
+    get hasNextPage() {
+      return mocks.hasNextPage;
+    },
     fetchMore: vi.fn(),
   }),
 }));
@@ -91,6 +94,22 @@ function setInterleavedPages() {
     p0: makeStats("2024-01-01T00:00:00.000Z"),
   };
 }
+
+/** 单页内生成 count 个全部通过筛选的目录 */
+function setSinglePageDirectories(count: number) {
+  const dirs = Array.from({ length: count }, (_, index) => makeDir(`d${index}`, `p/d${index}`));
+  mocks.directories = ref(
+    dirs.map((dir) => ({
+      dir,
+      pageAnchor: "page-1",
+      pageAfter: null,
+      serverCursor: `cursor-${dir.id}`,
+    })),
+  );
+  mocks.statsById = Object.fromEntries(
+    dirs.map((dir) => [dir.id, makeStats("2024-01-01T00:00:00.000Z")]),
+  );
+}
 // #endregion
 
 /** 按存储键原样读出游标，模拟会话页通过 useStorage 的读取 */
@@ -120,13 +139,15 @@ function renderedRelPaths(wrapper: ReturnType<typeof mountSelector>) {
     .map((item) => itemDirectory(item).relPath);
 }
 
-describe("DirectorySelector 列表顺序", () => {
-  beforeEach(() => {
-    sessionStorage.clear();
-    mocks.directories = ref([]);
-    mocks.statsById = {};
-  });
+// 每个用例前重建惰性 mock 数据
+beforeEach(() => {
+  sessionStorage.clear();
+  mocks.directories = ref([]);
+  mocks.hasNextPage = ref(false);
+  mocks.statsById = {};
+});
 
+describe("DirectorySelector 列表顺序", () => {
   test("页间保持服务端页顺序，页内按 oldest-first 排列", () => {
     setInterleavedPages();
 
@@ -160,5 +181,30 @@ describe("DirectorySelector 列表顺序", () => {
       sortKey: expectedSortKey,
       query: null,
     });
+  });
+});
+
+describe("DirectorySelector 搜索框显示", () => {
+  function searchInputExists() {
+    return mountSelector().find('input[type="search"]').exists();
+  }
+
+  test("条目很少但存在下一页时显示搜索框", () => {
+    setSinglePageDirectories(2);
+    mocks.hasNextPage.value = true;
+
+    expect(searchInputExists()).toBe(true);
+  });
+
+  test("条目超过 5 个但没有下一页时显示搜索框", () => {
+    setSinglePageDirectories(6);
+
+    expect(searchInputExists()).toBe(true);
+  });
+
+  test("无搜索词、条目不超过 5 个且没有下一页时不显示搜索框", () => {
+    setSinglePageDirectories(2);
+
+    expect(searchInputExists()).toBe(false);
   });
 });
