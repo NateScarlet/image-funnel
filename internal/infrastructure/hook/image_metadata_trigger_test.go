@@ -21,7 +21,7 @@ func TestImageMetadataTrigger_OnePathEndToEnd(t *testing.T) {
 	deps := newIsolatedDeps(t, map[string]string{
 		"isolated.toml": hookTOML("isolated", "isolated", "uv run script.py --flag",
 			"[on.post_update_image_metadata]\nrating = [4]\nlabel = [\"\"]\n"),
-	}, process, nil)
+	}, process, nil, zap.NewNop())
 
 	trigger := newImageMetadataTrigger(context.Background(), deps.config, deps.exec, deps.notes, 10*time.Millisecond, zap.NewNop())
 

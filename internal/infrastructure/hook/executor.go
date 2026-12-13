@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"main/internal/domain/directory"
+	domsentry "main/internal/domain/sentry"
 
 	"go.uber.org/zap"
 )
@@ -247,14 +248,22 @@ func (e *hookExecutor) execute(ctx context.Context, task hookExecutionTask) hook
 		if readErr != nil {
 			return e.fail(ctx, task, fmt.Errorf("%s", readErr.Error()), out.Stdout, out.Stderr)
 		}
+		hookErr := scriptFailedError(runErr, out.Stderr)
+		// 这里是上下文最完整的上报边界：一次失败携带 hook、触发点、命令与图片路径上报。
+		// 返回的错误标记为已上报，外层记录同一错误不会再产生第二条事件。
 		e.logger.Error("external hook command failed",
 			zap.String("hook_id", task.HookID),
+			zap.String("hook_name", task.HookName),
+			zap.String("trigger", task.TriggerName),
+			zap.String("command", task.Command),
+			zap.Strings("image_paths", paths),
+			zap.String("note_path", task.NotePath),
 			zap.Duration("duration", duration),
-			zap.Error(runErr),
+			zap.Error(hookErr),
 			zap.String("stdout", out.Stdout),
 			zap.String("stderr", out.Stderr),
 		)
-		res := e.fail(ctx, task, scriptFailedError(runErr, out.Stderr), out.Stdout, out.Stderr)
+		res := e.fail(ctx, task, domsentry.MarkReported(hookErr), out.Stdout, out.Stderr)
 		res.Action = resolveAction(task, overrideAction, true)
 		return res
 	}

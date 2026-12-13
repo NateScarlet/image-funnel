@@ -92,9 +92,9 @@ type isolatedTriggerDeps struct {
 	notifier *mockNotificationSender
 }
 
-// newIsolatedDeps 装配单条触发路径的协作者：配置来源与进程原语都从 seam 注入，
+// newIsolatedDeps 装配单条触发路径的协作者：配置来源、进程原语与 logger 都从 seam 注入，
 // 测试因此无需构造完整 Runner。
-func newIsolatedDeps(t *testing.T, hooks map[string]string, process processRunner, notifSender *mockNotificationSender) *isolatedTriggerDeps {
+func newIsolatedDeps(t *testing.T, hooks map[string]string, process processRunner, notifSender *mockNotificationSender, logger *zap.Logger) *isolatedTriggerDeps {
 	t.Helper()
 
 	rootDir := t.TempDir()
@@ -111,7 +111,6 @@ func newIsolatedDeps(t *testing.T, hooks map[string]string, process processRunne
 		dirs: map[relpath.Path]*directory.Directory{relpath.Path{}: directory.FromRepository(relpath.Path{})},
 	}
 
-	logger := zap.NewNop()
 	deps := &isolatedTriggerDeps{
 		rootDir:  rootDir,
 		hooksDir: hooksDir,

@@ -40,7 +40,7 @@ func (p *scriptedProcessRunner) SpawnResident(context.Context, []string, []strin
 // 无需构造完整 Runner。
 func newTestNoteRewriter(t *testing.T, hooks map[string]string, process processRunner, logger *zap.Logger) (*noteRewriter, *isolatedTriggerDeps) {
 	t.Helper()
-	deps := newIsolatedDeps(t, hooks, process, nil)
+	deps := newIsolatedDeps(t, hooks, process, nil, logger)
 	rewriter := newNoteRewriter(
 		deps.config, deps.exec, deps.notes, newWriteGuard(), deps.exec.notifier, deps.rootDir, logger,
 	)

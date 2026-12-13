@@ -3,6 +3,7 @@ package sentry
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	domsentry "main/internal/domain/sentry"
@@ -83,6 +84,66 @@ func TestBuildEventIncludesSaltForRestoration(t *testing.T) {
 	require.True(t, ok)
 	assert.Len(t, salt, 32)
 	assert.Contains(t, string(data), "dir:!"+scrubmarker.Pseudonymize("subdir/风景", salt))
+}
+
+func TestBuildEventCarriesScrubbedTagsAndExtra(t *testing.T) {
+	data, _, err := buildEvent(domsentry.Event{
+		Err:         errors.New("boom"),
+		Fingerprint: []string{"server"},
+		Tags:        map[string]string{"hook_id": scrubmarker.Wrap("private/hook-id")},
+		Extra: map[string]string{
+			"image_path": scrubmarker.Wrap("private/photo.png"),
+			"command":    "uv run hook.py",
+		},
+	}, "test")
+	require.NoError(t, err)
+
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	tags, ok := decoded["tags"].(map[string]any)
+	require.True(t, ok, "上下文应进入 tags")
+	extra, ok := decoded["extra"].(map[string]any)
+	require.True(t, ok, "上下文应进入 extra")
+	salt, ok := extra["scrubSalt"].(string)
+	require.True(t, ok)
+
+	assert.Equal(t, "uv run hook.py", extra["command"])
+	hookID := tags["hook_id"].(string)
+	assert.NotContains(t, hookID, "private/hook-id")
+	assert.Contains(t, hookID, scrubmarker.Pseudonymize("private/hook-id", salt))
+	imagePath := extra["image_path"].(string)
+	assert.NotContains(t, imagePath, "private/photo.png")
+	assert.Contains(t, imagePath, scrubmarker.Pseudonymize("private/photo.png", salt))
+}
+
+// TestBuildEventFingerprintIsStableAcrossEvents 指纹是跨事件的聚合键：
+// 相同失败必须得到相同指纹，即使消息里含有标记区间或凭据形态文本。
+func TestBuildEventFingerprintIsStableAcrossEvents(t *testing.T) {
+	event := domsentry.Event{
+		Err: errors.New("boom"),
+		Fingerprint: []string{
+			"server",
+			"failed at " + scrubmarker.Wrap("private/photo.png"),
+			"token=SECRET-TOKEN",
+		},
+	}
+
+	first := eventFingerprintField(t, event)
+	second := eventFingerprintField(t, event)
+	assert.Equal(t, first, second, "同一失败跨事件必须得到同一指纹")
+	assert.NotContains(t, fmt.Sprint(first), "private/photo.png")
+	assert.NotContains(t, fmt.Sprint(first), "SECRET-TOKEN")
+}
+
+func eventFingerprintField(t *testing.T, event domsentry.Event) []any {
+	t.Helper()
+	data, _, err := buildEvent(event, "test")
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	fingerprint, ok := decoded["fingerprint"].([]any)
+	require.True(t, ok)
+	return fingerprint
 }
 
 func TestScrubValueScansMarkersInUnknownStructures(t *testing.T) {
