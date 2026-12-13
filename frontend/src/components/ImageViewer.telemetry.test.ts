@@ -6,6 +6,7 @@ import { KeepAlive, defineComponent, h, ref } from "vue";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import type { ImageFragment } from "@/graphql/generated";
 import type { ViewerEvent } from "@/utils/telemetry";
+import Time from "@/utils/Time";
 
 // #region Mock Setup
 vi.mock("@/graphql/utils/useQuery", async () => {
@@ -247,6 +248,26 @@ describe("ImageViewer 会话复用补偿埋点", () => {
 
     expect(eventsOf(capture, "session-reused-without-load")).toHaveLength(0);
     wrapper.unmount();
+  });
+
+  test("会话复用且图片已加载：补发的 load-succeeded 不沿用上一会话的耗时", async () => {
+    const capture = vi.fn();
+    const { wrapper, currentSessionId } = mountViewer({ capture });
+    await flushPromises();
+
+    await setImgComplete(wrapper, true);
+    expect(eventsOf(capture, "load-succeeded")).toHaveLength(1);
+
+    // 上一会话的加载起点已经过去很久；同一图片被复用时没有新的加载过程可计量
+    vi.spyOn(Time, "now").mockReturnValue(Time.now().add(60_000));
+    currentSessionId.value = "session-b";
+    await flushPromises();
+
+    const succeeded = eventsOf(capture, "load-succeeded");
+    expect(succeeded).toHaveLength(2);
+    expect(succeeded[1]?.durationMs).toBeLessThan(1000);
+    wrapper.unmount();
+    vi.restoreAllMocks();
   });
 
   test("会话变化且图片不同 → 不上报 session-reused-without-load", async () => {

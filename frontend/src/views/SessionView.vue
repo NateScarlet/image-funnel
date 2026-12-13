@@ -75,7 +75,7 @@
           :preload-images="session?.nextImages ?? []"
           :allow-pan="handleAllowPan"
           :hide-image-button="true"
-          :capture="captureViewerEvent"
+          :capture="handleViewerCapture"
           @image-loaded="handleImageLoaded"
         >
           <template #viewport>
@@ -336,6 +336,7 @@ import {
 import useMarkImage from "@/composables/useMarkImage";
 import useNotification from "@/composables/useNotification";
 import useDisplayedImage, { type ImageLoadedEvent } from "@/composables/useDisplayedImage";
+import useImagePhaseDurations from "@/composables/useImagePhaseDurations";
 import useRatedRejectFlash from "@/composables/useRatedRejectFlash";
 import sleep from "@/utils/sleep";
 import { classifyNavigationOutcome } from "@/utils/navigationOutcome";
@@ -347,6 +348,7 @@ import {
   captureViewerEvent,
   sessionNavigationContext,
   type CaptureNavigationEvent,
+  type ViewerEvent,
 } from "@/utils/telemetry";
 import { getStarColorVar } from "@/utils/starConfig";
 
@@ -496,6 +498,7 @@ const currentImage = computed(() => session.value?.currentImage ?? undefined);
 const {
   displayedId,
   loadedAt,
+  loadedTimeOf,
   gestureTargetId,
   handleImageLoaded: handleDisplayedImageLoaded,
   recordGestureEnd,
@@ -658,25 +661,16 @@ useEventListeners(window, ({ on }) => {
 
 const { loadLatencyThresholdMs } = useFileSystemContext();
 
+// 查看器测得的加载/解码耗时按图片暂存，标记时与决策、请求耗时一起归因
+const imagePhaseDurations = useImagePhaseDurations(sessionId);
+function handleViewerCapture(event: ViewerEvent) {
+  imagePhaseDurations.record(event);
+  captureViewerEvent(event);
+}
+
 const { marking, mark: originalMarkImage } = useMarkImage(sessionId, loadedAt, {
   autoRejectTimeoutMs: () => (autoRejectEnabled.value ? autoRejectTimeoutSeconds.value * 1000 : 0),
-  onMark: (ctx) => {
-    // 原加载延迟数据改以 Sentry 事件走新链路；未配置 DSN 或未超过阈值时 capture 是空操作
-    captureMarkPerformance(
-      {
-        sessionId: ctx.sessionId,
-        round: session.value?.currentRound ?? 0,
-        imageId: ctx.imageId,
-        dpr: window.devicePixelRatio || 1,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        autoRejectTimeoutMs: ctx.autoRejectTimeoutMs,
-        markIntervalMs: ctx.markIntervalMs,
-        loadMs: ctx.loadMs,
-      },
-      loadLatencyThresholdMs.value,
-    );
-  },
+  loadedTimeOf,
 });
 // flash 信号按会话作用域隔离，防止提交后切换到下一目录会话时重放残留动画
 const {
@@ -695,7 +689,32 @@ async function markImage(id: string | undefined, action: ImageAction) {
   }
   // 在标记调用前从当前图片同步读取评分，触发已评分图片的排除星级扫过动画
   ratedRejectFlash(action, currentImage.value?.currentRating ?? 0);
-  await originalMarkImage(id, action);
+  // 轮次在发起标记时快照：请求完成后面板数据可能已推进到下一轮
+  const round = session.value?.currentRound ?? 0;
+  const context = await originalMarkImage(id, action);
+  if (!context) {
+    return;
+  }
+  const phases = imagePhaseDurations.lookup(context.imageId);
+  // 阈值只作用于真正的图片加载耗时：决策与请求耗时只作为事件字段。
+  // 未配置 DSN 或阈值为空时 capture 是空操作。
+  captureMarkPerformance(
+    {
+      sessionId: context.sessionId,
+      round,
+      imageId: context.imageId,
+      loadMs: phases?.loadMs,
+      preloadMs: phases?.preloadMs,
+      decisionMs: context.decisionMs,
+      markRequestMs: context.markRequestMs,
+      markIntervalMs: context.markIntervalMs,
+      autoRejectTimeoutMs: context.autoRejectTimeoutMs,
+      dpr: window.devicePixelRatio || 1,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    },
+    loadLatencyThresholdMs.value,
+  );
 }
 
 const completedView = useTemplateRef<InstanceType<typeof CompletedView>>("completedView");

@@ -76,34 +76,62 @@ describe("导航链路单事件上报", () => {
     ]);
   });
 
-  test("只有超过阈值的性能事件才上报，阈值为 0 时关闭", () => {
-    const performance = {
-      sessionId: "session-1",
-      round: 0,
-      imageId: "img:1:a.png",
-      loadMs: 500,
-      markIntervalMs: 200,
-      autoRejectTimeoutMs: 0,
-      dpr: 1,
-      viewportWidth: 800,
-      viewportHeight: 600,
-    };
+  const markPerformance = {
+    sessionId: "session-1",
+    round: 0,
+    imageId: "img:1:a.png",
+    loadMs: 500,
+    preloadMs: 80,
+    decisionMs: 1200,
+    markRequestMs: 40,
+    markIntervalMs: 2000,
+    autoRejectTimeoutMs: 0,
+    dpr: 1,
+    viewportWidth: 800,
+    viewportHeight: 600,
+  };
 
-    captureMarkPerformance(performance, 300);
+  test("只有真正的图片加载耗时超过阈值才上报，阈值为 0 时关闭", () => {
+    captureMarkPerformance(markPerformance, 300);
     expect(sentry.captureMessage).toHaveBeenCalledTimes(1);
+    expect(sentry.captureMessage.mock.calls[0]?.[1]).toMatchObject({
+      level: "info",
+      fingerprint: ["mark-performance"],
+      extra: expect.objectContaining({
+        loadMs: 500,
+        preloadMs: 80,
+        decisionMs: 1200,
+        markRequestMs: 40,
+      }),
+    });
 
     vi.clearAllMocks();
-    captureMarkPerformance({ ...performance, loadMs: 300 }, 300);
+    captureMarkPerformance({ ...markPerformance, loadMs: 300 }, 300);
     expect(sentry.captureMessage).not.toHaveBeenCalled();
 
     vi.clearAllMocks();
-    captureMarkPerformance(performance, 0);
+    captureMarkPerformance(markPerformance, 0);
     expect(sentry.captureMessage).not.toHaveBeenCalled();
 
-    captureMarkPerformance(performance, null);
+    captureMarkPerformance(markPerformance, null);
     expect(sentry.captureMessage).not.toHaveBeenCalled();
 
-    captureMarkPerformance(performance, undefined);
+    captureMarkPerformance(markPerformance, undefined);
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  test("决策与请求耗时再长也不触发阈值，用户思考时间不算加载慢", () => {
+    captureMarkPerformance(
+      { ...markPerformance, loadMs: 100, decisionMs: 60_000, markRequestMs: 5_000 },
+      300,
+    );
+
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  test("没有加载耗时不触发阈值", () => {
+    captureMarkPerformance({ ...markPerformance, loadMs: undefined }, 300);
+
     expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 

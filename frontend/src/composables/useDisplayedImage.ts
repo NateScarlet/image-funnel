@@ -99,6 +99,24 @@ export default function useDisplayedImage(
     return buffer.current.time;
   });
 
+  /**
+   * 某张图片最近一次加载完成的时间。
+   * 标记可能落在刚被替换的上一张图上（手势目标修正），因此同时查询 current 与 previous。
+   */
+  function loadedTimeOf(imageId: string): Time | undefined {
+    const buffer = loaded.value;
+    if (!buffer) {
+      return undefined;
+    }
+    if (buffer.current.id === imageId) {
+      return buffer.current.time;
+    }
+    if (buffer.previous?.id === imageId) {
+      return buffer.previous.time;
+    }
+    return undefined;
+  }
+
   function recordGestureEnd() {
     const currentId = toValue(currentImageId);
     if (!currentId) {
@@ -139,6 +157,7 @@ export default function useDisplayedImage(
   return {
     displayedId,
     loadedAt,
+    loadedTimeOf,
     gestureTargetId,
     handleImageLoaded,
     recordGestureEnd,

@@ -115,8 +115,17 @@ export interface MarkPerformanceEvent {
   sessionId: string;
   round: number;
   imageId: string;
-  loadMs: number;
+  /** 图片加载耗时：显示中的图片从开始加载到可显示；无查看器记录时缺省 */
+  loadMs?: number;
+  /** 图片预载耗时：查看器预载阶段从 HEAD 发起到下载并解码完成的耗时；无记录时缺省 */
+  preloadMs?: number;
+  /** 加载完成到标记之间的决策耗时；无加载记录时缺省 */
+  decisionMs?: number;
+  /** 标记请求往返耗时 */
+  markRequestMs: number;
+  /** 相邻两次标记的间隔，含自动排除与用户思考，用于解释未归因的剩余时间 */
   markIntervalMs: number;
+  /** 当时的自动排除设定值（毫秒） */
   autoRejectTimeoutMs: number;
   dpr: number;
   viewportWidth: number;
@@ -257,12 +266,16 @@ export function captureViewerEvent(event: ViewerEvent): void {
   });
 }
 
-/** 原加载延迟数据改以 Sentry 事件走同一条上报链路；只有超过服务端阈值的才上报 */
+/**
+ * 标记性能埋点：只有真正的图片加载耗时超过服务端阈值才上报。
+ * 决策耗时与请求耗时只作为事件字段，用户思考再久也不触发阈值。
+ */
 export function captureMarkPerformance(
   event: MarkPerformanceEvent,
   thresholdMs: number | null | undefined,
 ): void {
-  if (!thresholdMs || thresholdMs <= 0 || event.loadMs <= thresholdMs) return;
+  if (!thresholdMs || thresholdMs <= 0) return;
+  if (event.loadMs === undefined || event.loadMs <= thresholdMs) return;
   Sentry.captureMessage("mark-performance", {
     level: "info",
     fingerprint: ["mark-performance"],

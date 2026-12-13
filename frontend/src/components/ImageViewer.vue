@@ -971,7 +971,9 @@ watch(
   ([nextImageId, nextSessionId], [previousImageId, previousSessionId]) => {
     const imageChanged = nextImageId !== previousImageId;
     const sessionChanged = nextSessionId !== previousSessionId;
-    if (imageChanged) {
+    if (imageChanged || (sessionChanged && imgEl.value?.complete)) {
+      // 图片变化是新的一次加载；会话复用且图片已完成加载时并没有新的加载过程，
+      // 同样重置起点，避免把上一会话的耗时算到本次补发的 load-succeeded 上
       lastLoading.value = { image, startAt: Time.now() };
     }
     nextTick(() => {

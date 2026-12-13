@@ -268,5 +268,23 @@ describe("useDisplayedImage 会话内切换图片", () => {
     handleImageLoaded({ id: "img-2", time: img2LoadedAt });
     expect(loadedAt.value).toBe(img2LoadedAt);
   });
+
+  test("loadedTimeOf 覆盖显示中图片与刚被替换的上一张", () => {
+    const currentImageId = ref<string | null | undefined>("img-1");
+    const { loadedTimeOf, handleImageLoaded } = useDisplayedImage("session-1", currentImageId);
+    expect(loadedTimeOf("img-1")).toBeUndefined();
+
+    const img1LoadedAt = Time.now();
+    handleImageLoaded({ id: "img-1", time: img1LoadedAt });
+    expect(loadedTimeOf("img-1")).toBe(img1LoadedAt);
+
+    // 队列推进且新图加载完成：上一张仍可用于手势修正后的标记归因
+    currentImageId.value = "img-2";
+    const img2LoadedAt = Time.now();
+    handleImageLoaded({ id: "img-2", time: img2LoadedAt });
+    expect(loadedTimeOf("img-1")).toBe(img1LoadedAt);
+    expect(loadedTimeOf("img-2")).toBe(img2LoadedAt);
+    expect(loadedTimeOf("img-3")).toBeUndefined();
+  });
 });
 // #endregion
