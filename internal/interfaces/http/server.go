@@ -102,7 +102,7 @@ func (s *Server) newRouter() *mux.Router {
 	return r
 }
 
-func (s *Server) Serve(addr string) error {
+func (s *Server) Serve(listener net.Listener) error {
 	handler := cors.New(cors.Options{
 		AllowOriginFunc: func(origin string) bool {
 			return (s.isDev && isDevOriginAllowed(origin)) || isOriginAllowed(origin, "", s.corsHosts)
@@ -169,14 +169,14 @@ func (s *Server) Serve(addr string) error {
 	})
 
 	s.logger.Info("starting server",
-		zap.String("addr", addr),
+		zap.String("addr", listener.Addr().String()),
 		zap.String("rootDir", s.absRootDir),
 		zap.String("frontendDir", s.frontendDir),
 	)
 
 	handler = tokenrw.TransferMiddleware(handler)
 
-	return http.ListenAndServe(addr, handler)
+	return http.Serve(listener, handler)
 }
 
 func (s *Server) negotiateFormat(r *http.Request, formats ...string) string {

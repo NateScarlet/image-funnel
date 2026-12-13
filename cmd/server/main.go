@@ -538,7 +538,13 @@ func main() {
 		cfg.IsDev,
 	)
 
-	logger.Fatal("start server", zap.Error(httpServer.Serve(":"+cfg.Port)))
+	// 先在最外层完成端口监听：端口被占用时给出「已有实例在运行」的可操作提示，
+	// 而不是让 Serve 的 socket 错误直接触发 Fatal
+	listener, err := listenPort(cfg.Port)
+	if err != nil {
+		logger.Fatal("failed to listen", zap.Error(err))
+	}
+	logger.Fatal("start server", zap.Error(httpServer.Serve(listener)))
 }
 
 type imageServiceWrapper struct {
