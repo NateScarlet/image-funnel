@@ -7,6 +7,7 @@ import (
 	domainimage "main/internal/domain/image"
 	"main/internal/domain/relpath"
 	"main/internal/shared"
+	"main/internal/util"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,6 +22,7 @@ type testContext struct {
 	imageRepo    *ImageRepository
 	imageMover   *ImageMover
 	imageTrasher *ImageTrasher
+	trashGate    *util.PathGate
 	noteRepo     *NoteRepository
 	dirRepo      directory.Repository
 	dirAnalyzer  *DirectoryAnalyzer
@@ -32,11 +34,13 @@ func newTestContext(t *testing.T) *testContext {
 	dirRepo := NewDirectoryRepository(rootDir)
 	imgRepo := NewImageRepository(rootDir, factory, dirRepo)
 	filterBuilder := domainimage.NewFilterBuilder()
+	trashGate := NewTrashPathGate(rootDir)
 	return &testContext{
 		rootDir:      rootDir,
 		imageRepo:    imgRepo,
 		imageMover:   NewImageMover(rootDir, imgRepo, filterBuilder),
-		imageTrasher: NewImageTrasher(rootDir, imgRepo, filterBuilder, NewPhysicalDeleteSweeper(), zap.NewNop()),
+		imageTrasher: NewImageTrasher(rootDir, imgRepo, filterBuilder, NewPhysicalDeleteSweeper(), trashGate, zap.NewNop()),
+		trashGate:    trashGate,
 		noteRepo:     NewNoteRepository(rootDir),
 		dirRepo:      dirRepo,
 		dirAnalyzer:  NewDirectoryAnalyzer(rootDir, factory, dirRepo),

@@ -151,7 +151,7 @@ type stubSourceProbe struct {
 	contentType string
 }
 
-func (p *stubSourceProbe) Open(string) (Source, error) {
+func (p *stubSourceProbe) Open(context.Context, string) (Source, error) {
 	p.mu.Lock()
 	p.opens++
 	p.mu.Unlock()

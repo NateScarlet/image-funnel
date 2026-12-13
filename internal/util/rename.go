@@ -1,6 +1,8 @@
 package util
 
 import (
+	"context"
+	"errors"
 	"time"
 )
 
@@ -42,7 +44,23 @@ func renameWithRetry(oldPath, newPath string, rename func(oldPath, newPath strin
 				delay = opts.backoff[attempt]
 			}
 		}
-		time.Sleep(delay)
+		if !sleepBeforeRetry(opts.ctx, delay) {
+			// ctx 已结束：保留底层占用错误供调用方诊断，同时携带取消原因
+			return errors.Join(err, opts.ctx.Err())
+		}
+	}
+}
+
+// sleepBeforeRetry 等待下一次重试，期间响应 ctx 取消。
+// 返回 false 表示 ctx 已结束、不应再重试。
+func sleepBeforeRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -53,6 +71,8 @@ func newRenameOptions(options ...RenameOption) *RenameOptions {
 	opts := &RenameOptions{
 		maxRetries: 3,
 		backoff:    []time.Duration{20 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond},
+		// 默认上下文永不过期：未显式传入 WithRenameContext 时行为与原先一致
+		ctx: context.Background(),
 	}
 	for _, apply := range options {
 		apply(opts)
@@ -64,6 +84,7 @@ func newRenameOptions(options ...RenameOption) *RenameOptions {
 type RenameOptions struct {
 	maxRetries int
 	backoff    []time.Duration
+	ctx        context.Context
 }
 
 // RenameOption 重命名重试的可选配置项。
@@ -77,4 +98,9 @@ func WithRenameMaxRetries(n int) RenameOption {
 // WithRenameBackoff 设置各次重试前的等待间隔；空切片表示立即重试。
 func WithRenameBackoff(backoff []time.Duration) RenameOption {
 	return func(opts *RenameOptions) { opts.backoff = backoff }
+}
+
+// WithRenameContext 让重试在 ctx 结束时停止等待，并把取消原因并入返回的错误。
+func WithRenameContext(ctx context.Context) RenameOption {
+	return func(opts *RenameOptions) { opts.ctx = ctx }
 }

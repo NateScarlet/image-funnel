@@ -3,8 +3,13 @@
 package localfs
 
 import (
+	"context"
 	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -38,4 +43,26 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(m.Run())
+}
+
+// firstBlockingFile 必须只在文件确实被未共享删除的句柄占用时指出它。
+func TestFirstBlockingFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cover.jpg")
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0644))
+
+	blocker, err := firstBlockingFile(context.Background(), dir)
+	require.NoError(t, err)
+	assert.Empty(t, blocker, "无打开句柄时不应报告阻塞文件")
+
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	blocker, err = firstBlockingFile(context.Background(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, path, blocker, "被打开的文件应被指出")
+
+	require.NoError(t, file.Close())
+	blocker, err = firstBlockingFile(context.Background(), dir)
+	require.NoError(t, err)
+	assert.Empty(t, blocker, "句柄释放后不应再报告阻塞文件")
 }

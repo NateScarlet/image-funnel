@@ -50,7 +50,7 @@ func TestSourceProbe_OpenSkipsWidthDecoding(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 
-	source, err := NewSourceProbe(stubMeta{width: 1}).Open(path)
+	source, err := NewSourceProbe(stubMeta{width: 1}).Open(context.Background(), path)
 	require.NoError(t, err)
 	defer source.Reader.Close()
 

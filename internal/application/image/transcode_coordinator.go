@@ -124,6 +124,8 @@ func (c *TranscodeCoordinator) Variant(ctx context.Context, in VariantInput) (Va
 	if err != nil {
 		return VariantResult{}, err
 	}
+	// 读取器保持到本次变体请求结束（含转码等待）：
+	// 它同时是回收站路径闸门的读权限持有者，提前关闭会让排队中的转码在目录重命名后打开旧路径。
 	defer source.Reader.Close()
 
 	decision := DecideResponse(ResponseInput{

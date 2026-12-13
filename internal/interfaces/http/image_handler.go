@@ -104,7 +104,7 @@ func handleImage(
 		// 不读取宽度（源图尺寸能否解码与 raw 无关）
 		if raw {
 			decodeStart := time.Now()
-			source, err := probe.Open(absPath)
+			source, err := probe.Open(r.Context(), absPath)
 			timing.DecodeMs = durationMs(time.Since(decodeStart))
 			if err != nil {
 				handleAcquireError(w, logger, err)

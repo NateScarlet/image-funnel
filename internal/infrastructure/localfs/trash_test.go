@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	domainimage "main/internal/domain/image"
 	"main/internal/scalar"
 	"main/internal/shared"
+	"main/internal/util"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,7 +30,8 @@ func newTestTrasher(t *testing.T, sweeper TrashSweeper, logger *zap.Logger) (*Im
 	factory := domainimage.NewFactory(newMockMetadataRepository(), nil, rootDir)
 	dirRepo := NewDirectoryRepository(rootDir)
 	imgRepo := NewImageRepository(rootDir, factory, dirRepo)
-	return NewImageTrasher(rootDir, imgRepo, domainimage.NewFilterBuilder(), sweeper, logger), rootDir
+	trashGate := NewTrashPathGate(rootDir)
+	return NewImageTrasher(rootDir, imgRepo, domainimage.NewFilterBuilder(), sweeper, trashGate, logger), rootDir
 }
 
 // failingSweeper 在清扫时返回固定错误，用于验证后台清扫错误不会被静默丢弃。
@@ -536,4 +539,205 @@ func TestEmptyTrash_SweepErrorLogged(t *testing.T) {
 	assert.Equal(t, historyID, fields["historyID"])
 	assert.Equal(t, filepath.Join(rootDir, trashDirName, "deleting_"+historyID), fields["path"])
 	assert.Equal(t, "disk failure", fields["error"])
+}
+
+// writeTrashHistory 在回收站根下创建一个可直接被 EmptyTrash 处理的完整历史目录。
+// 返回历史目录绝对路径与其中封面文件的绝对路径。
+func writeTrashHistory(t *testing.T, rootDir, historyID string) (historyDir, coverPath string) {
+	t.Helper()
+	historyDir = filepath.Join(rootDir, trashDirName, historyID)
+	filesDir := filepath.Join(historyDir, "files")
+	require.NoError(t, os.MkdirAll(filesDir, 0755))
+
+	coverPath = filepath.Join(filesDir, "cover.jpg")
+	require.NoError(t, os.WriteFile(coverPath, []byte("cover"), 0644))
+
+	trashedAt := time.Now().Add(-time.Hour)
+	meta := trashMeta{
+		ID:             historyID,
+		TrashedAt:      trashedAt,
+		TotalFileCount: 1,
+		TotalFileSize:  int64(len("cover")),
+		SrcRelPath:     "src",
+		Images:         []trashedImageMeta{{RelPath: "cover.jpg", ModTime: trashedAt}},
+	}
+	metaBytes, err := json.Marshal(meta)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(historyDir, "meta.json"), metaBytes, 0644))
+	return historyDir, coverPath
+}
+
+// 封面读取（经闸门持有共享读权限）未结束时，标记删除必须等待而不是自行重命名。
+// 这里只持有闸门读权限而不打开真实句柄：若清扫不经过闸门写权限，目录会立即被重命名、
+// 清空会在 100ms 内完成，本测试即失败（真实句柄会让无闸门实现也因 rename 失败而重试，
+// 从而掩盖闸门是否接入）。
+func TestEmptyTrash_WaitsForInFlightCoverRead(t *testing.T) {
+	ctx := newTestContext(t)
+	const historyID = "trash_cover_read"
+	historyDir, coverPath := writeTrashHistory(t, ctx.rootDir, historyID)
+	deletingDir := filepath.Join(ctx.rootDir, trashDirName, "deleting_"+historyID)
+
+	release, err := ctx.trashGate.Read(context.Background(), coverPath)
+	require.NoError(t, err)
+
+	type emptyResult struct {
+		res *shared.EmptyTrashResultDTO
+		err error
+	}
+	done := make(chan emptyResult, 1)
+	go func() {
+		res, err := ctx.imageTrasher.EmptyTrash(context.Background(), -1*time.Second)
+		done <- emptyResult{res: res, err: err}
+	}()
+
+	select {
+	case result := <-done:
+		t.Fatalf("封面读取未结束，清空不应完成: err=%v", result.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	assert.NoDirExists(t, deletingDir)
+
+	release()
+
+	result := <-done
+	require.NoError(t, result.err)
+	assert.Equal(t, 1, result.res.ClearedCount)
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(historyDir)
+		return os.IsNotExist(statErr)
+	}, 2*time.Second, 20*time.Millisecond)
+}
+
+// 目录内有未共享删除的打开句柄时，重命名重试应等待句柄释放后成功。
+// 拉长退避并断言总耗时不少于该退避：单次尝试会在毫秒级返回错误，
+// 只有发生过失败重试才可能等到退避结束后的第二次尝试。
+func TestEmptyTrash_RenameRetriesWhileFileHandleOpen(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("仅 Windows 在目录内存在打开句柄时拒绝目录 rename")
+	}
+
+	const retryBackoff = 200 * time.Millisecond
+	ctx := newTestContext(t)
+	ctx.imageTrasher.renameRetryOptions = []util.RenameOption{
+		util.WithRenameBackoff([]time.Duration{retryBackoff}),
+		util.WithRenameMaxRetries(1),
+	}
+	const historyID = "trash_retry"
+	historyDir, coverPath := writeTrashHistory(t, ctx.rootDir, historyID)
+
+	cover, err := os.Open(coverPath)
+	require.NoError(t, err)
+	closeCover := sync.OnceFunc(func() { cover.Close() })
+	t.Cleanup(closeCover)
+
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ctx.imageTrasher.EmptyTrash(context.Background(), -1*time.Second)
+		done <- err
+	}()
+
+	// 首次尝试已失败、正在退避等待：清空不能结束
+	select {
+	case err := <-done:
+		t.Fatalf("句柄未释放时清空不应结束（说明没有重试）: err=%v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	closeCover()
+	require.NoError(t, <-done)
+	assert.GreaterOrEqual(t, time.Since(start), retryBackoff,
+		"应在第二次尝试前完整等待一次退避（证明发生了重试）")
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(historyDir)
+		return os.IsNotExist(statErr)
+	}, 2*time.Second, 20*time.Millisecond)
+}
+
+// 重试耗尽时历史目录必须保留原位（供下次清空继续处理），
+// 且错误信息要能定位历史与被占用的具体文件。
+func TestEmptyTrash_RenameExhaustedKeepsHistory(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("仅 Windows 在目录内存在打开句柄时拒绝目录 rename")
+	}
+
+	ctx := newTestContext(t)
+	// 缩短总预算以保持测试快速：耗尽后不再无限轮转
+	ctx.imageTrasher.markBudget = 500 * time.Millisecond
+	const historyID = "trash_busy"
+	historyDir, coverPath := writeTrashHistory(t, ctx.rootDir, historyID)
+
+	cover, err := os.Open(coverPath)
+	require.NoError(t, err)
+	closeCover := sync.OnceFunc(func() { cover.Close() })
+	t.Cleanup(closeCover)
+
+	res, err := ctx.imageTrasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), historyID)
+	assert.Contains(t, err.Error(), "cover.jpg")
+	assert.Equal(t, 0, res.ClearedCount)
+	assert.DirExists(t, historyDir)
+	assert.NoDirExists(t, filepath.Join(ctx.rootDir, trashDirName, "deleting_"+historyID))
+
+	// 句柄释放后，下一次清空仍能处理同一条历史，不丢失条目
+	closeCover()
+	res, err = ctx.imageTrasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.ClearedCount)
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(historyDir)
+		return os.IsNotExist(statErr)
+	}, 2*time.Second, 20*time.Millisecond)
+}
+
+// 标记删除阶段的等待受单次清空的总预算约束：大量/长期占用不会无限累积等待时间。
+func TestEmptyTrash_MarkBudgetBoundsWait(t *testing.T) {
+	ctx := newTestContext(t)
+	const historyID = "trash_budget"
+	historyDir, coverPath := writeTrashHistory(t, ctx.rootDir, historyID)
+
+	release, gateErr := ctx.trashGate.Read(context.Background(), coverPath)
+	require.NoError(t, gateErr)
+	t.Cleanup(release)
+	ctx.imageTrasher.markBudget = 100 * time.Millisecond
+
+	start := time.Now()
+	res, err := ctx.imageTrasher.EmptyTrash(context.Background(), -1*time.Second)
+	elapsed := time.Since(start)
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, elapsed, time.Second, "总等待时间应受预算约束")
+	assert.Equal(t, 0, res.ClearedCount)
+	assert.DirExists(t, historyDir)
+
+	// 读取释放后，下一次清空正常处理
+	release()
+	res, err = ctx.imageTrasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.ClearedCount)
+}
+
+// 一个长期被占用的历史不能独占预算：同一轮中其余历史仍会被标记删除。
+func TestEmptyTrash_StuckHistoryDoesNotStarveOthers(t *testing.T) {
+	ctx := newTestContext(t)
+	const stuckID = "trash_a_stuck"
+	const freeID = "trash_b_free"
+	stuckDir, stuckCover := writeTrashHistory(t, ctx.rootDir, stuckID)
+	freeDir, _ := writeTrashHistory(t, ctx.rootDir, freeID)
+
+	release, err := ctx.trashGate.Read(context.Background(), stuckCover)
+	require.NoError(t, err)
+	t.Cleanup(release)
+	ctx.imageTrasher.markBudget = 400 * time.Millisecond
+
+	res, err := ctx.imageTrasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.Error(t, err)
+	assert.Equal(t, 1, res.ClearedCount, "被占用目录不应饿死其余历史")
+	assert.DirExists(t, stuckDir)
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(freeDir)
+		return os.IsNotExist(statErr)
+	}, 2*time.Second, 20*time.Millisecond)
 }

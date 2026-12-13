@@ -104,19 +104,44 @@ type ImageTrasher struct {
 	repo          image.Repository
 	filterBuilder *image.FilterBuilder
 	sweeper       TrashSweeper
+	trashGate     *util.PathGate
 	logger        *zap.Logger
 	emptyTrashMu  sync.Mutex
+
+	// markBudget 单次 EmptyTrash 中标记删除阶段的总时间预算（所有历史共享），
+	// 防止大量被占用目录把一次请求拖成分钟级。
+	markBudget time.Duration
+	// renameRetryOptions 追加到标记删除重命名上的重试配置；
+	// 默认使用 util 的策略，测试注入更长退避以稳定观察重试过程。
+	renameRetryOptions []util.RenameOption
 }
 
+// defaultTrashMarkBudget 单次清空的标记删除总预算：
+// 被封面读取/转码占用的目录会等待句柄释放，但整个操作必须有界。
+// 5s 覆盖常见的短时读取，同时避免大量被占用目录把请求拖成分钟级。
+const defaultTrashMarkBudget = 5 * time.Second
+
 // NewImageTrasher 创建回收站 module 实例。
-func NewImageTrasher(rootDir string, repo image.Repository, filterBuilder *image.FilterBuilder, sweeper TrashSweeper, logger *zap.Logger) *ImageTrasher {
+// trashGate 与图片读取侧共享，用于在重命名历史目录前等待在途读取结束。
+func NewImageTrasher(rootDir string, repo image.Repository, filterBuilder *image.FilterBuilder, sweeper TrashSweeper, trashGate *util.PathGate, logger *zap.Logger) *ImageTrasher {
+	if trashGate == nil {
+		panic("image trasher requires a trash path gate")
+	}
 	return &ImageTrasher{
 		rootDir:       rootDir,
 		repo:          repo,
 		filterBuilder: filterBuilder,
 		sweeper:       sweeper,
+		trashGate:     trashGate,
 		logger:        logger,
+		markBudget:    defaultTrashMarkBudget,
 	}
+}
+
+// NewTrashPathGate 创建协调回收站目录读写的路径闸门。
+// 图片读取侧与回收站清扫侧必须共享同一实例。
+func NewTrashPathGate(rootDir string) *util.PathGate {
+	return util.NewPathGate(filepath.Join(rootDir, trashDirName))
 }
 
 // Trash 将满足过滤条件的图片及其配套伴随文件移动到专属的回收站内，并保存 meta.json
@@ -351,6 +376,124 @@ func (s *ImageTrasher) UndoTrash(ctx context.Context, historyId string) (*shared
 
 // #region 清空回收站
 
+// trashMarkCandidate 一条超过存留期、等待标记删除的历史。
+type trashMarkCandidate struct {
+	name        string
+	historyDir  string
+	deletingDir string
+	size        int64
+	counted     bool // meta 完整时其大小才可信
+
+	lastErr  error
+	blocker  string // 首次失败后尽力探测到的阻塞文件
+	probeErr error
+	probed   bool
+}
+
+// trashMarkAttemptTimeout 单个历史目录在一轮中最多等待写权限的时间。
+// 每轮轮转尝试全部待处理目录，一个长期被占用的目录无法独占预算。
+const trashMarkAttemptTimeout = 300 * time.Millisecond
+
+// markHistoryForDeletion 把历史目录重命名为 deleting_ 前缀以标记删除。
+//
+// 先通过闸门等待该目录内所有在途读取（封面探源、封面转码、raw 直出）结束，再执行重命名：
+// Windows 上目录内任一文件被未共享删除的句柄打开时，目录 rename 返回 Access is denied。
+// 外部进程（杀毒、生成工具）的句柄不在闸门内，由重命名重试跨过其短暂占用；
+// 预算或重试耗尽时返回错误，调用方保留目录等待下次清空。
+func (s *ImageTrasher) markHistoryForDeletion(ctx context.Context, historyDir, deletingDir string) error {
+	release, err := s.trashGate.Write(ctx, historyDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	options := append([]util.RenameOption{util.WithRenameContext(ctx)}, s.renameRetryOptions...)
+	return util.RenameWithRetry(historyDir, deletingDir, options...)
+}
+
+// markPendingForDeletion 在共享预算内轮转尝试把待处理历史标记为删除。
+// 每轮对全部目录各尝试一次且单次等待有上限，长期占用者不会饿死其余目录；
+// 轮间退避，预算耗尽后返回仍未处理的目录。
+func (s *ImageTrasher) markPendingForDeletion(ctx context.Context, pending []trashMarkCandidate) (marked, failed []trashMarkCandidate) {
+	if len(pending) == 0 {
+		return nil, nil
+	}
+
+	markCtx, cancel := context.WithTimeout(ctx, s.markBudget)
+	defer cancel()
+
+	remaining := pending
+	for round := 0; len(remaining) > 0; round++ {
+		var blocked []trashMarkCandidate
+		for _, item := range remaining {
+			attemptCtx, cancelAttempt := context.WithTimeout(markCtx, markAttemptTimeout(markCtx, len(remaining)))
+			err := s.markHistoryForDeletion(attemptCtx, item.historyDir, item.deletingDir)
+			cancelAttempt()
+
+			if err == nil {
+				marked = append(marked, item)
+				continue
+			}
+			if os.IsNotExist(err) {
+				// 目录已被并发移走（如撤销），无需再处理
+				continue
+			}
+			item.lastErr = err
+			// 首次失败后探测阻塞文件：只做一次，且只在预算仍有效时进行，
+			// 避免预算耗尽后仍为每条历史额外遍历目录
+			if !item.probed && markCtx.Err() == nil {
+				item.probed = true
+				// 探测同样受本轮的单项份额约束：超大目录不能吃掉其余历史的预算
+				probeCtx, cancelProbe := context.WithTimeout(markCtx, markAttemptTimeout(markCtx, len(remaining)))
+				item.blocker, item.probeErr = firstBlockingFile(probeCtx, item.historyDir)
+				cancelProbe()
+			}
+			blocked = append(blocked, item)
+		}
+		remaining = blocked
+
+		if len(remaining) == 0 || markCtx.Err() != nil {
+			break
+		}
+		if !waitForRetry(markCtx, markRetryBackoff(round)) {
+			break
+		}
+	}
+	return marked, remaining
+}
+
+// markAttemptTimeout 为每个待处理目录分配本轮可用的等待份额：
+// 不超过固定上限，也不超过剩余预算的均分，避免单个占用者吃掉全部预算。
+func markAttemptTimeout(ctx context.Context, pending int) time.Duration {
+	timeout := trashMarkAttemptTimeout
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return timeout
+	}
+	if share := time.Until(deadline) / time.Duration(pending+1); share < timeout {
+		timeout = share
+	}
+	return timeout
+}
+
+// markRetryBackoff 轮间退避：逐轮增长并封顶，避免忙轮询。
+func markRetryBackoff(round int) time.Duration {
+	delay := 10 * time.Millisecond << min(round, 5)
+	return min(delay, 200*time.Millisecond)
+}
+
+// waitForRetry 等待下一轮，ctx 结束时提前返回 false。
+func waitForRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 // EmptyTrash 清空早于指定存留期的暂存记录。通过快速重命名标记删除，并在后台 Goroutine 中进行异步磁盘物理擦除。
 // 释放空间大小基于各历史 meta 中已持久化的总文件大小求和（物理擦除异步执行，标记删除后无法再实测）
 func (s *ImageTrasher) EmptyTrash(ctx context.Context, minAge time.Duration) (*shared.EmptyTrashResultDTO, error) {
@@ -364,6 +507,7 @@ func (s *ImageTrasher) EmptyTrash(ctx context.Context, minAge time.Duration) (*s
 
 	errB := util.NewErrorsBuilder(16)
 	var targets []sweepTarget
+	var candidates []trashMarkCandidate
 
 	// 使用 dirEntries 进行流式分批遍历目录项，避免一次性读入全部条目到内存中
 	for entry, scanErr := range dirEntries(ctx, trashRoot) {
@@ -405,23 +549,38 @@ func (s *ImageTrasher) EmptyTrash(ctx context.Context, minAge time.Duration) (*s
 			continue
 		}
 
-		// 如果存留时间超过设定时长，将其瞬间重命名为 deleting_<historyId> 进行标记删除
+		// 如果存留时间超过设定时长，收集起来在扫描结束后统一标记删除：
+		// 扫描耗时不应消耗等待句柄释放的预算
 		if time.Since(meta.TrashedAt) >= minAge {
-			deletingDir := filepath.Join(trashRoot, "deleting_"+name)
-			if err := os.Rename(historyDir, deletingDir); err != nil {
-				if os.IsNotExist(err) {
-					continue
-				}
-				errB.Add(fmt.Errorf("failed to mark trash history %s for deletion: %w", name, err))
-				continue
-			}
-			targets = append(targets, sweepTarget{historyID: name, path: deletingDir})
-			clearedCount++
-			// 写入中占位 meta 的计数字段已在读取边界归一化为 0
-			if state == trashWriteStateComplete {
-				clearedSize += meta.TotalFileSize
-			}
+			// 写入中占位 meta 的计数字段已在读取边界归一化为 0，只有完整 meta 的大小可信
+			candidates = append(candidates, trashMarkCandidate{
+				name:        name,
+				historyDir:  historyDir,
+				deletingDir: filepath.Join(trashRoot, "deleting_"+name),
+				size:        meta.TotalFileSize,
+				counted:     state == trashWriteStateComplete,
+			})
 		}
+	}
+
+	marked, failed := s.markPendingForDeletion(ctx, candidates)
+	for _, item := range marked {
+		targets = append(targets, sweepTarget{historyID: item.name, path: item.deletingDir})
+		clearedCount++
+		if item.counted {
+			clearedSize += item.size
+		}
+	}
+	for _, item := range failed {
+		// 失败信息带上历史 ID 与尝试期间探测到的阻塞文件，便于定位持有者
+		var blockerInfo string
+		switch {
+		case item.blocker != "":
+			blockerInfo = fmt.Sprintf(" (blocking file: %s)", item.blocker)
+		case item.probeErr != nil:
+			blockerInfo = fmt.Sprintf(" (blocker probe failed: %v)", item.probeErr)
+		}
+		errB.Add(fmt.Errorf("failed to mark trash history %s for deletion%s: %w", item.name, blockerInfo, item.lastErr))
 	}
 
 	// 若存在待擦除目录，启动后台 Goroutine 进行异步物理清理，避免阻塞 HTTP/GraphQL 请求

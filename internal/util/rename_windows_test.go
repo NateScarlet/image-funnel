@@ -3,6 +3,7 @@
 package util
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -74,6 +75,20 @@ func TestRenameWithRetry_TransientOccupancy(t *testing.T) {
 		}, WithRenameBackoff(nil))
 		require.NoError(t, err)
 		assert.Equal(t, 2, calls, "空退避表表示立即重试，不应等待也不应越界")
+	})
+
+	t.Run("should stop retrying when context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		err := renameWithRetry("src", "dst", func(oldPath, newPath string) error {
+			calls++
+			cancel()
+			return &os.PathError{Op: "rename", Path: oldPath, Err: syscall.Errno(errnoAccessDenied)}
+		}, WithRenameContext(ctx), WithRenameBackoff([]time.Duration{time.Hour}), WithRenameMaxRetries(3))
+		require.Error(t, err)
+		assert.Equal(t, 1, calls, "ctx 结束后不应继续重试")
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.True(t, isTransientRenameError(err), "底层占用错误不应被 ctx 错误掩盖")
 	})
 
 	t.Run("should return last error after exhausting retries", func(t *testing.T) {

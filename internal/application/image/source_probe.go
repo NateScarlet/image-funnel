@@ -32,8 +32,9 @@ type Source struct {
 
 // SourceProbe 打开源图并取得 /image 决策所需的信息，避免对同一文件重复 open 与重复嗅探 MIME
 type SourceProbe interface {
-	// Open 只打开源图并嗅探 MIME；raw 直接返回源文件字节，不需要宽度
-	Open(absPath string) (Source, error)
+	// Open 只打开源图并嗅探 MIME；raw 直接返回源文件字节，不需要宽度。
+	// ctx 用于约束打开前的等待（如回收站路径闸门）。
+	Open(ctx context.Context, absPath string) (Source, error)
 	// Probe 在 Open 的基础上取得宽度：标准库可解码的格式从同一句柄读取，
 	// 本地无解码器的格式（如 AVIF）回退到 MetaReader，仅这类格式会多一次元数据读取
 	Probe(ctx context.Context, absPath string) (Source, error)
@@ -56,7 +57,7 @@ func NewSourceProbe(meta MetaReader) SourceProbe {
 	return localSourceProbe{meta: meta}
 }
 
-func (p localSourceProbe) Open(absPath string) (Source, error) {
+func (p localSourceProbe) Open(_ context.Context, absPath string) (Source, error) {
 	file, err := os.Open(absPath)
 	if err != nil {
 		return Source{}, err
@@ -77,7 +78,7 @@ func (p localSourceProbe) Open(absPath string) (Source, error) {
 }
 
 func (p localSourceProbe) Probe(ctx context.Context, absPath string) (Source, error) {
-	source, err := p.Open(absPath)
+	source, err := p.Open(ctx, absPath)
 	if err != nil {
 		return Source{}, err
 	}

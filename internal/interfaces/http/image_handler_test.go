@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"main/internal/infrastructure/urlconv"
 	"main/internal/shared"
 	"main/internal/shared/transcode"
+	"main/internal/util"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -132,9 +134,9 @@ type countingProbe struct {
 	probes int
 }
 
-func (p *countingProbe) Open(absPath string) (appimage.Source, error) {
+func (p *countingProbe) Open(ctx context.Context, absPath string) (appimage.Source, error) {
 	p.opens++
-	return p.inner.Open(absPath)
+	return p.inner.Open(ctx, absPath)
 }
 
 func (p *countingProbe) Probe(ctx context.Context, absPath string) (appimage.Source, error) {
@@ -526,6 +528,84 @@ func TestHandleImage_RawTrueReturnsOriginal(t *testing.T) {
 	}
 	require.Equal(t, requireReadFile(t, filepath.Join(rootDir, relPath)), rr.Body.Bytes())
 	require.Equal(t, 0, fake.calls)
+}
+
+// gateCheckingProbe 在源图读取器首次读取时尝试获取闸门写权限：
+// 若 handler 在响应期间持有读权限（已接入 gated probe），写权限必然超时。
+type gateCheckingProbe struct {
+	inner        appimage.SourceProbe
+	gate         *util.PathGate
+	historyDir   string
+	writeBlocked chan bool // 缓冲 1：回调运行在 handler goroutine 中，不能阻塞
+}
+
+func (p *gateCheckingProbe) Open(ctx context.Context, absPath string) (appimage.Source, error) {
+	source, err := p.inner.Open(ctx, absPath)
+	if err != nil {
+		return appimage.Source{}, err
+	}
+	var once sync.Once
+	source.Reader = &observeReadSeeker{
+		ReadSeekCloser: source.Reader,
+		onFirstRead: func() {
+			once.Do(func() {
+				writeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+				defer cancel()
+				_, writeErr := p.gate.Write(writeCtx, p.historyDir)
+				p.writeBlocked <- errors.Is(writeErr, context.DeadlineExceeded)
+			})
+		},
+	}
+	return source, nil
+}
+
+func (p *gateCheckingProbe) Probe(ctx context.Context, absPath string) (appimage.Source, error) {
+	return p.Open(ctx, absPath)
+}
+
+// observeReadSeeker 在每次读取时通知调用方（由调用方自行去重）。
+type observeReadSeeker struct {
+	io.ReadSeekCloser
+	onFirstRead func()
+}
+
+func (r *observeReadSeeker) Read(p []byte) (int, error) {
+	r.onFirstRead()
+	return r.ReadSeekCloser.Read(p)
+}
+
+// raw 直出路径必须持有回收站闸门的读权限：流式响应读取期间清扫不得重命名目录。
+func TestHandleImage_RawPathHoldsTrashGate(t *testing.T) {
+	logger := zap.NewNop()
+
+	rootDir := t.TempDir()
+	signer := urlconv.NewSigner("test-secret", rootDir)
+	trashRoot := filepath.Join(rootDir, "trash")
+	historyDir := filepath.Join(trashRoot, "trash_a")
+	relPath := filepath.Join("trash", "trash_a", "files", "cover.jpg")
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(rootDir, relPath)), 0755))
+	requireWriteSource(t, filepath.Join(rootDir, relPath), 64, 64)
+
+	gate := util.NewPathGate(trashRoot)
+	probe := &gateCheckingProbe{
+		inner:        newTestProbe(),
+		gate:         gate,
+		historyDir:   historyDir,
+		writeBlocked: make(chan bool, 1),
+	}
+	handler := handleImage(logger, signer, unexpectedVariant(t), appimage.NewGatedSourceProbe(probe, gate), rootDir)
+
+	req := rawURLRequest(t, signer, rootDir, relPath, "")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code)
+	require.True(t, <-probe.writeBlocked, "raw 响应读取期间必须持有闸门读权限")
+
+	// 响应结束后读取器已关闭，写权限立即可得
+	release, err := gate.Write(context.Background(), historyDir)
+	require.NoError(t, err)
+	release()
 }
 
 func TestHandleImage_RawWithWidthReturns400(t *testing.T) {

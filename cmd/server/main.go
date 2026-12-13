@@ -140,6 +140,9 @@ func main() {
 	// Cleanup every 1 hour, remove files older than 24 hours
 	imageCache, cleanupCache := localfs.NewImageCache(cacheDir, time.Hour, 24*time.Hour, logger)
 	defer cleanupCache()
+	// 回收站路径闸门：图片读取侧与回收站清扫侧共享，
+	// 保证重命名历史目录前没有在途的探源/转码句柄
+	trashGate := localfs.NewTrashPathGate(cfg.AbsRootDir)
 	transcodeQueue := inmem.NewTranscodeQueue()
 	magickProcessor := magick.NewProcessor(cfg.MagickConcurrency)
 	// AVIF 编码器探测：auto 且探测可用时用 ffmpeg(SVT-AV1)，否则显式用 ImageMagick（无 nil 依赖）。
@@ -158,7 +161,12 @@ func main() {
 	// 探针与 seam 共用同一个处理器作为元数据后备来源：探针由处理器构造，
 	// seam 再注入探针，避免「seam → 探针 → seam」的构造环
 	sourceProbe := appimage.NewSourceProbe(retryProcessor)
-	imageProcessor := appimage.NewTranscodeCoordinator(imageCache, retryProcessor, transcodeQueue, sourceProbe, avifEncoderID, logger)
+	// 探针经闸门装饰：读取回收站内文件期间持有共享读权限，清扫不会重命名目录。
+	// 处理器同样加闸（非阻塞读）：已认领的转码任务若在请求取消后继续运行，
+	// 遇到等待中的清扫写者会直接失败，而不是在目录重命名后打开旧路径。
+	gatedProbe := appimage.NewGatedSourceProbe(sourceProbe, trashGate)
+	gatedProcessor := appimage.NewGatedProcessor(retryProcessor, trashGate)
+	imageProcessor := appimage.NewTranscodeCoordinator(imageCache, gatedProcessor, transcodeQueue, gatedProbe, avifEncoderID, logger)
 	transcodeCtx, stopTranscodeWorkers := context.WithCancel(context.Background())
 	defer stopTranscodeWorkers()
 	imageProcessor.StartWorkers(transcodeCtx, int(cfg.MagickConcurrency))
@@ -170,7 +178,7 @@ func main() {
 	var imageRepo image.Repository = localfs.NewImageRepository(cfg.AbsRootDir, imageFactory, dirRepo)
 	imageFilterBuilder := image.NewFilterBuilder()
 	imgMover := localfs.NewImageMover(cfg.AbsRootDir, imageRepo, imageFilterBuilder)
-	imgTrasher := localfs.NewImageTrasher(cfg.AbsRootDir, imageRepo, imageFilterBuilder, newTrashSweeper(cfg.UseSystemRecycleBin), logger)
+	imgTrasher := localfs.NewImageTrasher(cfg.AbsRootDir, imageRepo, imageFilterBuilder, newTrashSweeper(cfg.UseSystemRecycleBin), trashGate, logger)
 	dirAnalyzerImpl := localfs.NewDirectoryAnalyzer(cfg.AbsRootDir, imageFactory, dirRepo)
 	singleFlightDirAnalyzer := concurrency.NewSingleFlightDirectoryAnalyzer(dirAnalyzerImpl)
 
@@ -525,7 +533,7 @@ func main() {
 		logger,
 		signer,
 		imageProcessor,
-		sourceProbe,
+		gatedProbe,
 		graphqlHandler,
 		gui,
 		cfg.AbsRootDir,
