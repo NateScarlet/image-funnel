@@ -440,6 +440,14 @@ def get_parser() -> argparse.ArgumentParser:
         "同一 job 内的所有变体共用该种子",
     )
     remix_parser.add_argument(
+        "--max-variants",
+        type=int,
+        default=remix.DEFAULT_MAX_VARIANTS,
+        metavar="N",
+        help=f"单条指令展开的变体数上限（跨所有 job 合计），默认 {remix.DEFAULT_MAX_VARIANTS}；"
+        "必须为正整数，超限时整条指令中止，--no-skip 不可绕过",
+    )
+    remix_parser.add_argument(
         "--neg",
         action="store_true",
         help="当没有 region 或 node 匹配时，提示词调整匹配负向区域而不是正向",

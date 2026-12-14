@@ -41,6 +41,9 @@ StepValue = Union[ScalarStep, NodeStep]
 
 # #region 请求模型
 
+# 单条指令默认允许发送的变体上限：变体矩阵是多维笛卡尔积，指数展开必须封顶
+DEFAULT_MAX_VARIANTS = 128
+
 
 @dataclass(frozen=True)
 class PromptWeightEdit:
@@ -82,6 +85,8 @@ class RemixRequest:
     current: bool = False
     # 新分支目录的后缀：只决定生成结果落到哪里，不改变提示词，因此不计入编辑项
     branch: Optional[str] = None
+    # 单条指令跨所有 job 的变体发送上限：与 -j 同类的全局控制项，不参与编辑项语义
+    max_variants: int = DEFAULT_MAX_VARIANTS
 
     @property
     def has_edits(self) -> bool:
@@ -181,6 +186,12 @@ def from_args(args: argparse.Namespace) -> RemixRequest:
 
     loras = [_parse_lora_occurrence(item) for item in lora_occurrences]
 
+    max_variants = cast("int", args.max_variants)
+    if max_variants <= 0:
+        raise ValueError(
+            f"--max-variants must be a positive integer, got: {max_variants}"
+        )
+
     return RemixRequest(
         add_tags=tuple(add_tags),
         remove_tags=tuple(
@@ -202,6 +213,7 @@ def from_args(args: argparse.Namespace) -> RemixRequest:
         hard=args.hard,
         current=args.current,
         branch=_parse_branch_suffix(cast("Optional[str]", args.branch)),
+        max_variants=max_variants,
     )
 
 
@@ -251,25 +263,41 @@ class VariantDimension:
     steps: Tuple[StepValue, ...]
 
 
+def _step_choices(dimension: VariantDimension) -> Tuple[Optional[StepValue], ...]:
+    """单个维度参与展开的档位；无法展开（空档位）的维度按恒等 1 档处理。"""
+    return cast("Tuple[Optional[StepValue], ...]", dimension.steps or (None,))
+
+
 @dataclass(frozen=True)
 class VariantMatrix:
-    """变体矩阵：维度定义与各变体的档位选择一一对应。
+    """变体矩阵：只保存维度定义，各变体的档位选择按需惰性生成。
 
-    `variants[i][j]` 是第 i 个变体在第 j 个维度上选中的档位，None 表示该维度无变化
-    （恒等），此时该维度的编辑不参与本次变体。
+    组合数随维度数量指数增长，因此任何调用方都必须能只读展开数而不物化组合：
+    `count` 只对各维度档数求积，`iter_variants()` 才逐个产出选择。
     """
 
     dimensions: Tuple[VariantDimension, ...]
-    variants: Tuple[Tuple[Optional[StepValue], ...], ...]
+
+    @property
+    def count(self) -> int:
+        """展开数 = 各维度档数之积。
+
+        返回 int 而非经 `len()`：指数展开轻易超过 Py_ssize_t，`len()` 会在那之前
+        抛 OverflowError，调用方需要的是可比较的整数。
+        """
+        total = 1
+        for dimension in self.dimensions:
+            total *= len(_step_choices(dimension))
+        return total
 
     def __len__(self) -> int:
-        return len(self.variants)
+        return self.count
 
     def iter_variants(
         self,
     ) -> Iterator[List[Tuple["VariantDimension", StepValue]]]:
         """按变体顺序逐个给出「维度 → 档位」配对，跳过无变化的维度。"""
-        for selection in self.variants:
+        for selection in _selections(self.dimensions):
             yield [
                 (dimension, step)
                 for dimension, step in zip(self.dimensions, selection)
@@ -287,17 +315,11 @@ def _merge_steps(step_groups: Sequence[Sequence[StepValue]]) -> Tuple[StepValue,
     return tuple(merged)
 
 
-def _cartesian(
+def _selections(
     dimensions: Sequence[VariantDimension],
-) -> Tuple[Tuple[Optional[StepValue], ...], ...]:
-    """各维度档位取笛卡尔积。无变化（空档位）的维度按恒等处理，不使整个积归零。"""
-    per_dimension: List[Tuple[Optional[StepValue], ...]] = [
-        cast("Tuple[Optional[StepValue], ...]", dim.steps or (None,))
-        for dim in dimensions
-    ]
-    if not per_dimension:
-        return ((),)
-    return tuple(itertools.product(*per_dimension))
+) -> Iterator[Tuple[Optional[StepValue], ...]]:
+    """各维度档位取笛卡尔积，惰性逐项生成。无变化（空档位）的维度按恒等处理。"""
+    return itertools.product(*[_step_choices(dim) for dim in dimensions])
 
 
 def build_matrix(request: RemixRequest, pair: WorkflowPromptPair) -> VariantMatrix:
@@ -363,7 +385,7 @@ def build_matrix(request: RemixRequest, pair: WorkflowPromptPair) -> VariantMatr
             )
         )
 
-    return VariantMatrix(tuple(dimensions), _cartesian(dimensions))
+    return VariantMatrix(tuple(dimensions))
 
 
 def locate_fragments(

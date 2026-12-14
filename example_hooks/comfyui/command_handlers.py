@@ -182,7 +182,18 @@ class RemixHandler:
             )
             for baseline in baselines
         ]
-        total = sum(len(matrix) for matrix in matrices)
+        total = sum(matrix.count for matrix in matrices)
+        # 变体矩阵是笛卡尔积，超限时整条指令中止：一个变体都不发送，也不更新标签。
+        # 计数只读各维度档数、不物化组合，因此维度乘积远超上限时同样立即失败；
+        # 这是不可绕过的安全上限，-S 不放行。
+        if total > request.max_variants:
+            per_job = ", ".join(str(matrix.count) for matrix in matrices)
+            raise ValueError(
+                f"Variant expansion produced {total} variant(s) across "
+                f"{len(matrices)} job(s) (per job: {per_job}), exceeding the "
+                f"--max-variants limit of {request.max_variants}; "
+                f"raise the limit or narrow the dimensions"
+            )
         variant_no = 0
         submitted = 0
 

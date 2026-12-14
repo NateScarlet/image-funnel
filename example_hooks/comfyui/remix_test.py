@@ -5,7 +5,15 @@ import unittest
 from typing import Any, Dict, List, cast
 
 from .__main__ import get_parser
-from .remix import RemixRequest, VariantMatrix, build_matrix, describe, from_args
+from .remix import (
+    CFG_KIND,
+    RemixRequest,
+    VariantDimension,
+    VariantMatrix,
+    build_matrix,
+    describe,
+    from_args,
+)
 from .variant_engine import CfgStep
 from .workflow_prompt_pair import WorkflowPromptPair
 
@@ -211,6 +219,32 @@ class TestRemixCurrent(unittest.TestCase):
         self.assertFalse(_parse([]).current)
 
 
+class TestRemixMaxVariants(unittest.TestCase):
+    """`--max-variants`：单条指令的变体上限，默认 128，必须为正整数。"""
+
+    def test_defaults_to_128(self) -> None:
+        self.assertEqual(_parse([]).max_variants, 128)
+
+    def test_explicit_value_overrides_default(self) -> None:
+        self.assertEqual(_parse(["--max-variants", "5"]).max_variants, 5)
+
+    def test_non_positive_value_errors(self) -> None:
+        for value in ("0", "-1"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    _parse(["--max-variants", value])
+
+    def test_non_integer_value_is_rejected_by_parser(self) -> None:
+        with self.assertRaises(SystemExit):
+            _parse(["--max-variants", "not-a-number"])
+
+    def test_is_not_an_edit(self) -> None:
+        self.assertFalse(_parse(["--max-variants", "5"]).has_edits)
+
+    def test_is_not_described(self) -> None:
+        self.assertEqual(describe(_parse(["--max-variants", "5"])), "")
+
+
 class TestRemixVariantMatrix(unittest.TestCase):
     def _matrix(self, argv: List[str]) -> VariantMatrix:
         workflow, prompt = _workflow_and_prompt()
@@ -279,6 +313,21 @@ class TestRemixVariantMatrix(unittest.TestCase):
         matrix = self._matrix(["--cfg", "8"])
         self.assertEqual(len(matrix), 1)
         self.assertEqual(_steps(matrix), [])
+
+    def test_iter_variants_yields_exactly_count_items(self) -> None:
+        matrix = self._matrix(["--cfg", "5:7:1", "--aspect", "16:9", "--aspect", "4:3"])
+        self.assertEqual(len(list(matrix.iter_variants())), len(matrix))
+
+    def test_count_does_not_materialize_variants(self) -> None:
+        """展开数是各维度档数的乘积：天文数字级的乘积也应立即可得，不物化组合。"""
+        dimension = VariantDimension(
+            kind=CFG_KIND,
+            label="CFG",
+            edit=None,
+            steps=tuple(float(i) for i in range(100_000)),
+        )
+        matrix = VariantMatrix((dimension, dimension))
+        self.assertEqual(matrix.count, 100_000 * 100_000)
 
 
 if __name__ == "__main__":

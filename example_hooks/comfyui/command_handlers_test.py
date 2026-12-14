@@ -14,7 +14,7 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from typing import Any, Dict, List, cast
+from typing import Any, Dict, List, Optional, cast
 from unittest.mock import MagicMock, patch
 from argparse import Namespace
 
@@ -51,6 +51,7 @@ def _context(
     jobs: int = 1,
     history: Any = None,
     ledger: Any = None,
+    label_to_set: Optional[str] = None,
 ) -> CommandContext:
     return CommandContext(
         img_id="img1",
@@ -60,7 +61,7 @@ def _context(
         request=request,
         comfyui_url="http://localhost:8188",
         jobs=jobs,
-        label_to_set=None,
+        label_to_set=label_to_set,
         history=history or MagicMock(),
         client=MagicMock(),
         hook_name="test_hook",
@@ -1000,6 +1001,79 @@ class TestRemixExecutionLedger(unittest.TestCase):
                 RemixHandler().run(ctx)
 
         self.assertEqual(len(captured), 2)
+
+
+class TestRemixVariantLimit(unittest.TestCase):
+    """单条指令跨所有 job 的变体展开总数受 --max-variants 限制，`-S` 不可绕过。"""
+
+    def _run(self, argv: List[str], jobs: int = 1) -> tuple[
+        List[tuple[Dict[str, Any], Dict[str, Any]]],
+        CommandContext,
+        Optional[ValueError],
+    ]:
+        workflow, prompt = _workflow_and_prompt(
+            "masterpiece,", seed_strategy="randomize"
+        )
+        ctx = _context(prompt, workflow, _request(argv), jobs=jobs, label_to_set="done")
+        error: Optional[ValueError] = None
+        with patch("comfyui.command_handlers._submit_fn") as submit:
+            captured = _submissions(submit)
+            try:
+                RemixHandler().run(ctx)
+            except ValueError as exc:
+                error = exc
+        return captured, ctx, error
+
+    def test_exact_limit_submits_all_variants(self) -> None:
+        captured, _, error = self._run(["--cfg", "5:7:1", "--max-variants", "3"])
+        self.assertIsNone(error)
+        self.assertEqual(len(captured), 3)
+
+    def test_limit_plus_one_aborts_before_any_submission(self) -> None:
+        captured, ctx, error = self._run(["--cfg", "5:7:1", "--max-variants", "2"])
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(captured, [])
+        # 中止发生在标签更新之前：失败时不得把图片标记为已处理
+        ctx.client.update_image_label.assert_not_called()
+        self.assertFalse(ctx.skipped)
+        # 错误信息同时给出上限与实际展开数，用户据此决定调高上限还是收窄维度
+        self.assertIn("2", str(error))
+        self.assertIn("3", str(error))
+
+    def test_default_limit_is_128(self) -> None:
+        captured, _, error = self._run(["--cfg", "0:130:1"])
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(captured, [])
+        self.assertIn("128", str(error))
+        self.assertIn("130", str(error))
+
+    def test_jobs_count_toward_the_same_limit(self) -> None:
+        """3 档变体 × 2 个 job = 6，超过上限 5 时整条指令中止。"""
+        captured, _, error = self._run(
+            ["--cfg", "5:7:1", "--max-variants", "5"], jobs=2
+        )
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(captured, [])
+
+    def test_jobs_sum_at_limit_submits_all(self) -> None:
+        captured, _, error = self._run(
+            ["--cfg", "5:7:1", "--max-variants", "6"], jobs=2
+        )
+        self.assertIsNone(error)
+        self.assertEqual(len(captured), 6)
+
+    def test_no_skip_does_not_bypass_limit(self) -> None:
+        captured, _, error = self._run(
+            ["--cfg", "5:7:1", "--no-skip", "--max-variants", "2"]
+        )
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(captured, [])
+
+    def test_huge_expansion_fails_fast(self) -> None:
+        """4 个 10 万档维度相乘为 1e20：该量级的组合不可能被物化，必须在展开前中止。"""
+        captured, _, error = self._run(["--add", "ghost", "0:100000:1"] * 4)
+        self.assertIsInstance(error, ValueError)
+        self.assertEqual(captured, [])
 
 
 class TestSetModelFormatCommand(unittest.TestCase):
