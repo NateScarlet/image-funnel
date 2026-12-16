@@ -97,6 +97,60 @@ def _workflow_and_prompt(
     return workflow, prompt
 
 
+def _switch_workflow_and_prompt(
+    switch_value: Any = False,
+    random_seed: int = 999,
+    unknown_control: bool = False,
+) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    """KSampler 的 seed 经 ComfySwitchNode 在固定/随机两个种子来源间选择。
+
+    随机来源是带 `randomize` 策略的种子控件：每次入列都会更新，即使该分支未被选中
+    （与 ComfyUI 原生前端一致）。`unknown_control` 时开关控制值来自一个输出无法静态
+    确定的节点。
+    """
+    switch_input: Any = ["6", 0] if unknown_control else switch_value
+    workflow: Dict[str, Any] = {
+        "nodes": [
+            {"id": "1", "type": "CLIPTextEncode", "widgets_values": ["masterpiece,"]},
+            {
+                "id": "2",
+                "type": "KSampler",
+                "widgets_values": [12345, "fixed", 20, 8.0],
+            },
+            {
+                "id": "3",
+                "type": "ComfySwitchNode",
+                # 控制值来自连接时，widget 值仅是未连线时的默认值，与链接节点的值保持一致
+                "widgets_values": [False if unknown_control else switch_value],
+            },
+            {"id": "4", "type": "PrimitiveInt", "widgets_values": [0]},
+            {
+                "id": "5",
+                "type": "PrimitiveInt",
+                "widgets_values": [random_seed, "randomize"],
+            },
+        ]
+    }
+    prompt: Dict[str, Any] = {
+        "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "masterpiece,"}},
+        "2": {"class_type": "KSampler", "inputs": {"seed": ["3", 0], "cfg": 8.0}},
+        "3": {
+            "class_type": "ComfySwitchNode",
+            "inputs": {
+                "switch": switch_input,
+                "on_false": ["4", 0],
+                "on_true": ["5", 0],
+            },
+        },
+        "4": {"class_type": "PrimitiveInt", "inputs": {"value": 0}},
+        "5": {"class_type": "PrimitiveInt", "inputs": {"value": random_seed}},
+    }
+    if unknown_control:
+        workflow["nodes"].append({"id": "6", "type": "SomeCustomNode"})
+        prompt["6"] = {"class_type": "SomeCustomNode", "inputs": {"value": False}}
+    return workflow, prompt
+
+
 def _submissions(patcher: Any) -> List[tuple[Dict[str, Any], Dict[str, Any]]]:
     """挂上提交捕获，返回每次提交的 (prompt, workflow) 快照列表。
 
@@ -964,6 +1018,56 @@ class TestRemixJobSeedPolicy(unittest.TestCase):
         self.assertEqual(len(captured), 3)
 
 
+class TestRemixSwitchRouting(unittest.TestCase):
+    """开关路由：未选中分支上的种子更新不阻止 job 去重与空转保护。"""
+
+    def _run(
+        self,
+        argv: List[str],
+        jobs: int = 1,
+        switch_value: Any = False,
+        unknown_control: bool = False,
+    ) -> tuple[List[tuple[Dict[str, Any], Dict[str, Any]]], CommandContext]:
+        workflow, prompt = _switch_workflow_and_prompt(
+            switch_value, unknown_control=unknown_control
+        )
+        ctx = _context(prompt, workflow, _request(argv), jobs=jobs)
+        with patch("comfyui.command_handlers._submit_fn") as submit:
+            captured = _submissions(submit)
+            RemixHandler().run(ctx)
+        return captured, ctx
+
+    def test_unselected_branch_seed_update_does_not_multiply_jobs(self) -> None:
+        """固定分支被选中时，随机分支的种子更新不产生第二个 job。"""
+        captured, _ = self._run(["--add", "solosock"], jobs=2)
+        self.assertEqual(len(captured), 1)
+
+    def test_no_edit_fixed_branch_skips_all_jobs(self) -> None:
+        """无编辑且固定分支被选中时，空转保护识别为与源图等价。"""
+        captured, ctx = self._run([], jobs=2)
+        self.assertEqual(captured, [])
+        self.assertTrue(ctx.skipped)
+
+    def test_selected_random_branch_submits_each_job(self) -> None:
+        """随机分支被选中时，各 job 的生效种子不同，全部照常提交。"""
+        captured, _ = self._run(["--add", "solosock"], jobs=2, switch_value=True)
+        self.assertEqual(len(captured), 2)
+        seeds = [p["5"]["inputs"]["value"] for p, _ in captured]
+        self.assertNotEqual(seeds[0], seeds[1])
+
+    def test_unknown_switch_control_submits_each_job(self) -> None:
+        """开关走向无法静态确定时保守判为不同，不合并 job。"""
+        captured, _ = self._run(["--add", "solosock"], jobs=2, unknown_control=True)
+        self.assertEqual(len(captured), 2)
+
+    def test_no_skip_submits_all_jobs(self) -> None:
+        """`-S` 继续绕过去重与空转保护；未选中分支的种子节点仍照常更新。"""
+        captured, _ = self._run(["--add", "solosock", "--no-skip"], jobs=2)
+        self.assertEqual(len(captured), 2)
+        seeds = [p["5"]["inputs"]["value"] for p, _ in captured]
+        self.assertNotEqual(seeds[0], seeds[1])
+
+
 class TestRemixExecutionLedger(unittest.TestCase):
     """同一次执行内已提交的 prompt 只入列一次；`-S` 例外。"""
 
@@ -985,6 +1089,42 @@ class TestRemixExecutionLedger(unittest.TestCase):
         self.assertEqual(len(captured), 1)
         self.assertFalse(first.skipped)
         self.assertTrue(second.skipped)
+
+    def test_unselected_branch_seed_difference_is_same_submission(self) -> None:
+        """同一执行内，仅未选中分支种子不同的两份 prompt 视为重复。"""
+        ledger = SubmissionLedger()
+        workflow, prompt_a = _switch_workflow_and_prompt(False, random_seed=999)
+        _, prompt_b = _switch_workflow_and_prompt(False, random_seed=1000)
+        with patch("comfyui.command_handlers._submit_fn") as submit:
+            captured = _submissions(submit)
+            for prompt in (prompt_a, prompt_b):
+                RemixHandler().run(
+                    _context(
+                        prompt,
+                        workflow,
+                        _request(["--add", "solosock"]),
+                        ledger=ledger,
+                    )
+                )
+        self.assertEqual(len(captured), 1)
+
+    def test_selected_branch_seed_difference_is_distinct_submission(self) -> None:
+        """开关选中分支上的种子不同仍是两次不同提交。"""
+        ledger = SubmissionLedger()
+        workflow, prompt_a = _switch_workflow_and_prompt(True, random_seed=999)
+        _, prompt_b = _switch_workflow_and_prompt(True, random_seed=1000)
+        with patch("comfyui.command_handlers._submit_fn") as submit:
+            captured = _submissions(submit)
+            for prompt in (prompt_a, prompt_b):
+                RemixHandler().run(
+                    _context(
+                        prompt,
+                        workflow,
+                        _request(["--add", "solosock"]),
+                        ledger=ledger,
+                    )
+                )
+        self.assertEqual(len(captured), 2)
 
     def test_no_skip_bypasses_execution_ledger(self) -> None:
         ledger = SubmissionLedger()

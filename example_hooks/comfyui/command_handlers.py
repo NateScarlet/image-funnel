@@ -8,7 +8,6 @@
 
 import copy
 import datetime
-import json
 import logging
 import uuid
 from typing import (
@@ -25,6 +24,7 @@ from typing import (
 )
 
 from graphql_utils import GraphQLClient, ProgressUpdate, progress_notification
+from .prompt_equivalence import prompt_digest, prompts_equivalent
 from .prompt_fragment import PromptFragment, RemovalHit
 from .prompt_target import (
     clip_text_encode_node_ids,
@@ -57,8 +57,9 @@ SKIP_REASON_NO_CHANGE = "重混未产生任何改动"
 class SubmissionLedger:
     """一次钩子执行内已提交的 prompt 台账。
 
-    prompt 是提交给 ComfyUI 的完整 API 结构，内容相同就意味着产出一张完全一样的图，
-    同一执行内重复提交没有意义。台账由最外层入口创建并注入，跨图片共享。
+    prompt 是提交给 ComfyUI 的完整 API 结构；按实际生效输入判定内容相同即意味着
+    产出一张完全一样的图，同一执行内重复提交没有意义。台账由最外层入口创建并注入，
+    跨图片共享。
     """
 
     def __init__(self) -> None:
@@ -66,8 +67,8 @@ class SubmissionLedger:
 
     @staticmethod
     def digest(prompt: Dict[str, Any]) -> str:
-        """把 prompt 归一化为可比较的文本：键序不影响判定。"""
-        return json.dumps(prompt, sort_keys=True, ensure_ascii=False)
+        """把 prompt 归一化为实际生效输入的文本：键序与未选中分支都不影响判定。"""
+        return prompt_digest(prompt)
 
     def is_submitted(self, prompt: Dict[str, Any]) -> bool:
         return self.digest(prompt) in self._digests
@@ -209,7 +210,9 @@ class RemixHandler:
                         copy.deepcopy(baseline.prompt),
                     )
                     _apply_edits(pair, request, selection, ctx.history)
-                    if not request.no_skip and pair.prompt == baseline.prompt:
+                    if not request.no_skip and prompts_equivalent(
+                        pair.prompt, baseline.prompt
+                    ):
                         # 编辑后与所属 job 基线相同：该变体本次不参与
                         continue
                     if _submit_pair(ctx, pair, update, f"变体 {variant_no}/{total}"):
@@ -218,7 +221,7 @@ class RemixHandler:
 
 
 def _job_baselines(ctx: CommandContext) -> List[WorkflowPromptPair]:
-    """按 -j 生成每个 job 的基线：从前一个 job 拷贝、至多更新一次种子，并按 prompt 去重。
+    """按 -j 生成每个 job 的基线：从前一个 job 拷贝、至多更新一次种子，并按实际生效输入去重。
 
     种子是 job 级取值：job 1 沿用源图种子，job 2..N 各取一个新种子。基线逐 job 递延，
     因此 increment/decrement 等策略会逐轮推进；固定种子的工作流各 job 得到完全相同的
@@ -236,7 +239,8 @@ def _job_baselines(ctx: CommandContext) -> List[WorkflowPromptPair]:
             if SeedManager(current, current.seed_nodes).update_seeds() == 0:
                 raise ValueError(f"Failed to update any seeds for image: {ctx.path}.")
         if not ctx.request.no_skip and any(
-            existing.prompt == current.prompt for existing in baselines
+            prompts_equivalent(existing.prompt, current.prompt)
+            for existing in baselines
         ):
             continue
         baselines.append(current)
@@ -257,11 +261,11 @@ def _submit_pair(
     """提交一份工作流副本，返回是否真的发生了提交。
 
     入列前的最终关卡，queue 路径、无编辑项路径与每个变体路径共用：先与源图基线
-    深比较（fixed 种子工作流上的重新入列因此仍被空转保护跳过），再查执行内台账
-    （同一执行内完全相同的 prompt 只发一次）。`-S` 绕过以上全部判定。
+    按实际生效输入比较（fixed 种子工作流上的重新入列因此仍被空转保护跳过），再查
+    执行内台账（同一执行内实际生效输入相同的 prompt 只发一次）。`-S` 绕过以上全部判定。
     """
     if not ctx.request.no_skip:
-        if pair.prompt == ctx.baseline_prompt:
+        if prompts_equivalent(pair.prompt, ctx.baseline_prompt):
             return False
         if ctx.submission_ledger.is_submitted(pair.prompt):
             return False
