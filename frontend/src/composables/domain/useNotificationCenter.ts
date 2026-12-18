@@ -1,14 +1,17 @@
 import { ref, computed, watch } from "vue";
 import { once } from "es-toolkit";
+import { CombinedGraphQLErrors, ServerError } from "@apollo/client/errors";
 import useQuery from "@/graphql/utils/useQuery";
 import useSubscription from "@/graphql/utils/useSubscription";
 import query from "@/graphql/utils/query";
 import mutate from "@/graphql/utils/mutate";
+import type { OperationContext } from "@/graphql/client";
 import useModalDrawer from "@/composables/useModalDrawer";
 import useModalDialog from "@/composables/useModalDialog";
 import useNotification from "@/composables/useNotification";
 import type { NotificationController } from "@/composables/useNotification";
 import useCurrentTime from "@/composables/useCurrentTime";
+import isAbortError from "@/utils/isAbortError";
 import {
   NotificationChannelsDocument,
   NotificationChangedDocument,
@@ -28,12 +31,68 @@ function toastDuration(title: string, body: string): number {
   return 7000;
 }
 
-// 通过 WS transport 批量已读，Promise.all 并发发送避免逐个 await 等待
-async function markAsRead(id: string) {
-  await mutate(UpdateNotificationDocument, {
-    variables: { input: { id, readAt: new Date().toISOString() } },
-    context: { transport: "ws" },
-  });
+// 幂等状态更新的最大尝试次数。重试是原样重发同一输入，不重新读取状态：
+// 收敛依赖服务端的定向更新（状态时间取最大值、updated_at 只进不退），而不是客户端读到最新版本。
+const STATE_UPDATE_MAX_ATTEMPTS = 3;
+
+// 重试退避基数：第 n 次失败后等待 base * 2^(n-1)，避免瞬时故障时连续请求。
+const STATE_UPDATE_RETRY_BASE_DELAY_MS = 200;
+
+function stateUpdateRetryDelay(attempt: number): Promise<void> {
+  const ms = STATE_UPDATE_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// 状态更新只重试瞬时错误：版本冲突、超时与网络抖动重试后可以收敛；
+// 校验、鉴权、未找到等永久错误重试只会重复失败，直接失败并提示。
+function isRetryableStateUpdateError(error: unknown): boolean {
+  if (CombinedGraphQLErrors.is(error)) {
+    return error.errors.some(({ extensions }) => {
+      const code = extensions?.code;
+      return code === "VERSION_CONFLICT" || code === "TIMEOUT";
+    });
+  }
+  if (isAbortError(error)) return false;
+  if (ServerError.is(error)) {
+    // 4xx 是请求本身的问题（鉴权、参数），5xx 与 408/429 才是服务端暂时不可用
+    return error.statusCode >= 500 || error.statusCode === 408 || error.statusCode === 429;
+  }
+  // 其余非 GraphQL 错误（WS 断开、网络中断等）视为瞬时错误
+  return true;
+}
+
+// 更新通知状态（已读/关闭）。这些操作是幂等的：瞬时错误退避重试，永久错误立即失败。
+// 通过 WS transport 发送时由调用方 Promise.all 并发触发；始终抑制全局技术错误提示，
+// 失败后用本地化文案通过全局通知组件告知用户，且不让失败变成未处理的 Promise rejection。
+// 返回最终是否成功，调用方可据此决定是否继续刷新。
+async function updateNotificationState(
+  input: { id: string; readAt?: string; dismissedAt?: string },
+  context: OperationContext = {},
+): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await mutate(UpdateNotificationDocument, {
+        variables: { input },
+        // suppressError 最后展开：调用方 context 不能覆盖它，否则会重新打开全局技术 toast 造成重复提示
+        context: { ...context, suppressError: true },
+      });
+      return true;
+    } catch (error) {
+      if (attempt < STATE_UPDATE_MAX_ATTEMPTS && isRetryableStateUpdateError(error)) {
+        await stateUpdateRetryDelay(attempt);
+        continue;
+      }
+      console.error("更新通知状态失败", { input, error });
+      useNotification().showError("更新通知状态失败，请稍后重试");
+      return false;
+    }
+  }
+}
+
+// 返回是否成功。批量调用方（Promise.all）不区分逐条结果，统一在之后刷新频道；
+// 需要据此决定是否刷新的调用方（如 markAsDismissed）消费该结果。
+function markAsRead(id: string): Promise<boolean> {
+  return updateNotificationState({ id, readAt: new Date().toISOString() }, { transport: "ws" });
 }
 
 const init = once(() => {
@@ -336,11 +395,12 @@ const init = once(() => {
   }
   // #endregion
 
-  async function markAsDismissed(id: string) {
-    await mutate(UpdateNotificationDocument, {
-      variables: { input: { id, dismissedAt: new Date().toISOString() } },
-    });
+  async function markAsDismissed(id: string): Promise<boolean> {
+    const ok = await updateNotificationState({ id, dismissedAt: new Date().toISOString() });
+    // 失败时服务端状态未变，跳过刷新；本地化提示已告知用户，后续订阅/刷新会恢复 UI
+    if (!ok) return false;
     await refreshNotifications();
+    return true;
   }
 
   // 用户主动关闭 toast：持久化服务端关闭状态并清理内存调度，刷新页面后不再弹出

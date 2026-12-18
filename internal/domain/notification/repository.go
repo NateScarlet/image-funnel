@@ -44,10 +44,23 @@ type ChannelStats struct {
 	LatestNotificationID scalar.ID
 }
 
+// StateUpdate 描述一次通知状态更新。
+// ReadChanged / DismissedChanged 标记本次实际变更的列：并发更新同一通知的不同字段时，
+// 未变更列不会被旧快照覆盖。
+type StateUpdate struct {
+	Notification     *Notification
+	ReadChanged      bool
+	DismissedChanged bool
+}
+
 // Repository 接口，提供通知存储的核心接口
 type Repository interface {
 	// Save 保存通知（新建或更新）。返回 didCreate 表示是否为新建通知
 	Save(ctx context.Context, notif *Notification) (didCreate bool, err error)
+	// UpdateState 定向更新通知的状态字段，只写入 update 标记为变更的列。
+	// 同一字段的非零写入取更晚的时间戳；显式清零仍可重置状态。
+	// 内容字段的并发修改仍由 Save 的版本检查保护。
+	UpdateState(ctx context.Context, update StateUpdate) error
 	// Get 根据 ID 获取通知，不存在返回 apperror.NewErrDocumentNotFound
 	Get(ctx context.Context, id string) (*Notification, error)
 	// GetByTag 根据 tag 获取通知，不存在返回 apperror.NewErrDocumentNotFound

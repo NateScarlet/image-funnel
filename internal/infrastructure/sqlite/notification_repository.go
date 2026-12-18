@@ -227,6 +227,76 @@ func (r *NotificationRepository) Save(ctx context.Context, notif *notification.N
 	return didCreate, nil
 }
 
+// UpdateState 定向更新通知的状态字段，只写入本次实际变更的列。
+// 并发更新不同字段时互不覆盖；同一字段的非零写入取更晚的时间戳（幂等收敛），
+// 显式清零仍可重置状态。updated_at 只前进不后退（MAX），
+// 保持整行版本号单调，使内容更新的乐观锁仍能识别陈旧写入。
+func (r *NotificationRepository) UpdateState(ctx context.Context, update notification.StateUpdate) error {
+	// 没有任何状态列变更（例如只传了 id）：不写库、不刷新摘要，
+	// 避免无意义地推进 updated_at 与重算频道物化视图
+	if !update.ReadChanged && !update.DismissedChanged {
+		return nil
+	}
+
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+
+	notif := update.Notification
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	setClauses := []string{"updated_at = MAX(updated_at, ?)"}
+	args := []any{notif.UpdatedAt().UnixMilli()}
+	if update.ReadChanged {
+		if notif.ReadAt().IsZero() {
+			setClauses = append(setClauses, "read_at = ?")
+			args = append(args, zeroTimeMs)
+		} else {
+			setClauses = append(setClauses, "read_at = MAX(read_at, ?)")
+			args = append(args, notif.ReadAt().UnixMilli())
+		}
+	}
+	if update.DismissedChanged {
+		if notif.DismissedAt().IsZero() {
+			setClauses = append(setClauses, "dismissed_at = ?")
+			args = append(args, zeroTimeMs)
+		} else {
+			setClauses = append(setClauses, "dismissed_at = MAX(dismissed_at, ?)")
+			args = append(args, notif.DismissedAt().UnixMilli())
+		}
+	}
+	args = append(args, notif.ID().String())
+
+	// 状态列名来自上面的固定集合，动态拼接仅用于按需更新
+	query := "UPDATE notifications SET " + strings.Join(setClauses, ", ") + " WHERE id = ?"
+
+	// EXPLAIN QUERY PLAN:
+	// SEARCH notifications USING INDEX sqlite_autoindex_notifications_1 (id=?)
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return apperror.NewErrDocumentNotFound(notif.ID())
+	}
+
+	// 已读/关闭状态影响未读计数，需同步刷新频道物化视图
+	if err := r.refreshChannelSummaryTx(ctx, tx, notif.Channel()); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
 // Get 根据 ID 获取通知，不存在返回 apperror.NewErrDocumentNotFound
 func (r *NotificationRepository) Get(ctx context.Context, id string) (*notification.Notification, error) {
 	// EXPLAIN QUERY PLAN:

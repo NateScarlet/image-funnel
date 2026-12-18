@@ -1,4 +1,5 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
+import { CombinedGraphQLErrors } from "@apollo/client/errors";
 
 // #region 测试数据
 // 使用 any 类型绕过 NotificationFragment 的完整类型要求（测试只需必要的字段）
@@ -22,6 +23,7 @@ const mockNotification = (overrides: Record<string, unknown> = {}): AnyNotificat
 // #region Mock 函数
 const mockShowToast = vi.hoisted(() => vi.fn(() => 1));
 const mockRemoveToast = vi.hoisted(() => vi.fn());
+const mockShowError = vi.hoisted(() => vi.fn());
 const mockRefreshOn = vi.hoisted(() => vi.fn());
 const mockIsPast = vi.hoisted(() => vi.fn(() => false));
 const mockIsFuture = vi.hoisted(() => vi.fn(() => false));
@@ -67,7 +69,11 @@ vi.mock("es-toolkit", () => ({
   once: (fn: (...args: unknown[]) => unknown) => fn,
 }));
 vi.mock("@/composables/useNotification", () => ({
-  default: vi.fn(() => ({ show: mockShowToast, remove: mockRemoveToast })),
+  default: vi.fn(() => ({
+    show: mockShowToast,
+    remove: mockRemoveToast,
+    showError: mockShowError,
+  })),
 }));
 vi.mock("@/composables/useCurrentTime", () => ({
   default: vi.fn(() => ({
@@ -101,6 +107,17 @@ vi.mock("@/graphql/generated", () => ({
 
 import useNotificationCenter from "./useNotificationCenter";
 
+// 构造 Apollo 形态的 GraphQL 错误：extensions.code 与服务端 apperror 的 code 一致
+function graphqlError(code: string, message = "server error"): CombinedGraphQLErrors {
+  return new CombinedGraphQLErrors({ errors: [{ message, extensions: { code } }] });
+}
+
+// 在伪计时器下等待重试退避：推进足够覆盖全部退避间隔的时间后返回原 Promise
+async function withRetryBackoff<T>(promise: Promise<T>): Promise<T> {
+  await vi.advanceTimersByTimeAsync(10_000);
+  return promise;
+}
+
 describe("useNotificationCenter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -108,6 +125,12 @@ describe("useNotificationCenter", () => {
     mockIsFuture.mockReturnValue(false);
     mockChannelsData.value = { notificationChannels: { nodes: [] } };
     mockQuery.mockResolvedValue({ data: { notificationChannels: { nodes: [] } } });
+  });
+
+  // Mock 生命周期覆盖全部 describe：恢复 spy 与 once 实现队列，避免共享 mock 泄漏到后续测试
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   // #region spawnToast 时间窗口判断
@@ -522,6 +545,120 @@ describe("useNotificationCenter", () => {
       await markAllNotificationsAsRead();
 
       expect(mockMutate).not.toHaveBeenCalled();
+    });
+  });
+  // #endregion
+
+  // #region 标记已读/关闭失败处理
+  describe("标记已读/关闭失败处理", () => {
+    test("markAsRead 对版本冲突退避重试成功，不打扰用户", async () => {
+      vi.useFakeTimers();
+      const { markAsRead } = useNotificationCenter();
+      mockMutate
+        .mockRejectedValueOnce(graphqlError("VERSION_CONFLICT"))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(withRetryBackoff(markAsRead("notif-1"))).resolves.toBe(true);
+
+      expect(mockMutate).toHaveBeenCalledTimes(2);
+      expect(mockMutate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          context: expect.objectContaining({ suppressError: true, transport: "ws" }),
+        }),
+      );
+      expect(mockShowError).not.toHaveBeenCalled();
+    });
+
+    test("markAsRead 对网络错误退避重试", async () => {
+      vi.useFakeTimers();
+      const { markAsRead } = useNotificationCenter();
+      mockMutate.mockRejectedValueOnce(new Error("network down")).mockResolvedValueOnce(undefined);
+
+      await expect(withRetryBackoff(markAsRead("notif-1"))).resolves.toBe(true);
+
+      expect(mockMutate).toHaveBeenCalledTimes(2);
+      expect(mockShowError).not.toHaveBeenCalled();
+    });
+
+    test("markAsRead 对永久错误立即失败，不重试", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { markAsRead } = useNotificationCenter();
+      mockMutate.mockRejectedValueOnce(graphqlError("NOT_FOUND", "notification not found"));
+
+      await expect(markAsRead("notif-1")).resolves.toBe(false);
+
+      expect(mockMutate).toHaveBeenCalledTimes(1);
+      expect(mockShowError).toHaveBeenCalledWith("更新通知状态失败，请稍后重试");
+      expect(consoleError).toHaveBeenCalled();
+    });
+
+    test("markAsRead 对已中止的请求不重试", async () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { markAsRead } = useNotificationCenter();
+      mockMutate.mockRejectedValueOnce(
+        new DOMException("The operation was aborted.", "AbortError"),
+      );
+
+      await expect(markAsRead("notif-1")).resolves.toBe(false);
+
+      expect(mockMutate).toHaveBeenCalledTimes(1);
+      expect(consoleError).toHaveBeenCalled();
+    });
+
+    test("markAsRead 重试耗尽后显示本地化提示，不产生未处理拒绝", async () => {
+      vi.useFakeTimers();
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { markAsRead } = useNotificationCenter();
+      mockMutate
+        .mockRejectedValueOnce(graphqlError("VERSION_CONFLICT"))
+        .mockRejectedValueOnce(graphqlError("VERSION_CONFLICT"))
+        .mockRejectedValueOnce(graphqlError("VERSION_CONFLICT"));
+
+      await expect(withRetryBackoff(markAsRead("notif-1"))).resolves.toBe(false);
+
+      expect(mockMutate).toHaveBeenCalledTimes(3);
+      expect(mockShowError).toHaveBeenCalledTimes(1);
+      expect(mockShowError).toHaveBeenCalledWith("更新通知状态失败，请稍后重试");
+      expect(consoleError).toHaveBeenCalled();
+    });
+
+    test("markAllNotificationsAsRead 在单条标记失败时重试并继续完成", async () => {
+      vi.useFakeTimers();
+      const { markAllNotificationsAsRead } = useNotificationCenter();
+      mockQuery.mockResolvedValueOnce({
+        data: {
+          notifications: {
+            edges: [
+              { node: mockNotification({ id: "notif-1", readAt: null }) },
+              { node: mockNotification({ id: "notif-2", readAt: null }) },
+            ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      });
+      mockMutate.mockRejectedValueOnce(graphqlError("VERSION_CONFLICT"));
+
+      await expect(withRetryBackoff(markAllNotificationsAsRead())).resolves.toBeUndefined();
+      // notif-1 失败后重试成功，notif-2 一次成功
+      expect(mockMutate).toHaveBeenCalledTimes(3);
+      expect(mockShowError).not.toHaveBeenCalled();
+    });
+
+    test("markAsDismissed 失败时显示本地化提示且不产生未处理拒绝", async () => {
+      vi.useFakeTimers();
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { markAsDismissed } = useNotificationCenter();
+      mockMutate
+        .mockRejectedValueOnce(graphqlError("VERSION_CONFLICT"))
+        .mockRejectedValueOnce(graphqlError("VERSION_CONFLICT"))
+        .mockRejectedValueOnce(graphqlError("VERSION_CONFLICT"));
+
+      await expect(withRetryBackoff(markAsDismissed("notif-1"))).resolves.toBe(false);
+
+      expect(mockMutate).toHaveBeenCalledTimes(3);
+      expect(mockShowError).toHaveBeenCalledWith("更新通知状态失败，请稍后重试");
+      expect(consoleError).toHaveBeenCalled();
     });
   });
   // #endregion

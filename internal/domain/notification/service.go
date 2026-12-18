@@ -114,7 +114,9 @@ func (s *Service) Send(
 
 // #region Update
 
-// Update 更新通知元数据，使用 shared.UpdateNotificationOption 不可变选项
+// Update 更新通知状态（已读/关闭时间），使用 shared.UpdateNotificationOption 不可变选项。
+// 状态字段是幂等的：通过定向更新写入，不参与整行版本比较，
+// 避免多入口并发标记同一通知时因陈旧时间戳产生 VERSION_CONFLICT。
 func (s *Service) Update(ctx context.Context, id scalar.ID, opts ...shared.UpdateNotificationOption) error {
 	notif, err := s.repo.Get(ctx, id.String())
 	if err != nil {
@@ -123,22 +125,25 @@ func (s *Service) Update(ctx context.Context, id scalar.ID, opts ...shared.Updat
 
 	options := shared.NewUpdateNotificationOptions(opts...)
 	now := time.Now()
+	update := StateUpdate{Notification: notif}
 
 	// 基于选项值进行操作，而非由选项直接修改领域对象
 	if v := options.ReadAt(); v != nil {
 		notif.readAt = *v
 		notif.updatedAt = now
+		update.ReadChanged = true
 	}
 	if v := options.DismissedAt(); v != nil {
 		notif.dismissedAt = *v
 		if !v.IsZero() && notif.readAt.IsZero() {
 			notif.readAt = *v
+			update.ReadChanged = true
 		}
 		notif.updatedAt = now
+		update.DismissedChanged = true
 	}
 
-	_, err = s.repo.Save(ctx, notif)
-	if err != nil {
+	if err := s.repo.UpdateState(ctx, update); err != nil {
 		return err
 	}
 
