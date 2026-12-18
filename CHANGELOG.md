@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.12.0](https://github.com/NateScarlet/image-funnel/compare/v1.11.0...v1.12.0) (2026-12-18)
+
+
+### Features
+
+* **example-hooks/comfyui:** cap /remix variant expansion per instruction ([5a2be7f](https://github.com/NateScarlet/image-funnel/commit/5a2be7fa9db9d829d94ac823718bf122a54f0a21)), closes [#227](https://github.com/NateScarlet/image-funnel/issues/227)
+* **sentry:** report server errors with context and distinct fingerprints ([3d2bccf](https://github.com/NateScarlet/image-funnel/commit/3d2bccf9dfaefa409068a98a7c2edbdcb85dd6a4)), closes [#224](https://github.com/NateScarlet/image-funnel/issues/224)
+* **session:** group similarity reorder by shared changed blocks ([43f2045](https://github.com/NateScarlet/image-funnel/commit/43f2045f1ef2cc2cca4d40f214b282b4143bfa0d)), closes [#221](https://github.com/NateScarlet/image-funnel/issues/221)
+* **session:** reorder current round by image similarity ([841cdd8](https://github.com/NateScarlet/image-funnel/commit/841cdd8d7f63d099e49ae270d5dfd54888b192e1)), closes [#220](https://github.com/NateScarlet/image-funnel/issues/220)
+* **telemetry:** attribute mark latency to load, decode, decision and request phases ([a4d438d](https://github.com/NateScarlet/image-funnel/commit/a4d438d5cecc47edfd08ae4178dfd2d643d87052)), closes [#226](https://github.com/NateScarlet/image-funnel/issues/226)
+* **training-samples:** add baseline migration for archived samples ([4dbc72b](https://github.com/NateScarlet/image-funnel/commit/4dbc72b38039f7cd7a8db66b8659c1d633222a18))
+
+
+### Bug Fixes
+
+* **example-hooks/comfyui:** should ignore seed changes on unselected switch branches ([3bf7579](https://github.com/NateScarlet/image-funnel/commit/3bf7579a8db353779dd62c50a10780d722f4d87b)), closes [#228](https://github.com/NateScarlet/image-funnel/issues/228)
+* **frontend:** should show directory search box while more pages exist ([4de207d](https://github.com/NateScarlet/image-funnel/commit/4de207de9dd490dbeeb9eed9de592ac6d89b5de9)), closes [#222](https://github.com/NateScarlet/image-funnel/issues/222)
+* **session:** should list only kept images counted by stats ([d28675b](https://github.com/NateScarlet/image-funnel/commit/d28675bf90e8fe9e67fd67c44fa6772ad9a00563)), closes [#218](https://github.com/NateScarlet/image-funnel/issues/218)
+* should hint at a running instance when the port is occupied ([1d911b5](https://github.com/NateScarlet/image-funnel/commit/1d911b5d6c8d0cbec5bcfd78513818bb31c78c00)), closes [#225](https://github.com/NateScarlet/image-funnel/issues/225)
+* should retry trash history rename while a file handle is open ([77049a3](https://github.com/NateScarlet/image-funnel/commit/77049a30d7ab13aa58c3772655eef3b25984dd1d)), closes [#223](https://github.com/NateScarlet/image-funnel/issues/223)
+
 ## [1.11.0](https://github.com/NateScarlet/image-funnel/compare/v1.10.0...v1.11.0) (2026-12-09)
 
 
