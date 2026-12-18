@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"math/rand"
 	"os"
@@ -114,12 +115,27 @@ type ImageTrasher struct {
 	// renameRetryOptions 追加到标记删除重命名上的重试配置；
 	// 默认使用 util 的策略，测试注入更长退避以稳定观察重试过程。
 	renameRetryOptions []util.RenameOption
+
+	// sweepBudget 单个 deleting 目录在后台清扫中等待闸门与重试的总预算；
+	// 实际删除耗时不计入，避免大目录被预算截断。
+	sweepBudget time.Duration
 }
 
 // defaultTrashMarkBudget 单次清空的标记删除总预算：
 // 被封面读取/转码占用的目录会等待句柄释放，但整个操作必须有界。
 // 5s 覆盖常见的短时读取，同时避免大量被占用目录把请求拖成分钟级。
 const defaultTrashMarkBudget = 5 * time.Second
+
+// defaultTrashSweepBudget 单个目录后台清扫的等待预算：
+// 覆盖常见的杀毒/索引短暂占用，耗尽后保留目录等待下一次清空回收站。
+const defaultTrashSweepBudget = 10 * time.Second
+
+// trashSweepAttemptTimeout 单次清扫尝试等待闸门（在途读取结束）的时间上限。
+// 与标记删除一致：短期读者能在下一轮立即获得，长期读者不会无限期占用。
+const trashSweepAttemptTimeout = 300 * time.Millisecond
+
+// trashSweepRetryBaseDelay 清扫失败后的基础退避，逐轮翻倍并封顶。
+const trashSweepRetryBaseDelay = 100 * time.Millisecond
 
 // NewImageTrasher 创建回收站 module 实例。
 // trashGate 与图片读取侧共享，用于在重命名历史目录前等待在途读取结束。
@@ -135,6 +151,7 @@ func NewImageTrasher(rootDir string, repo image.Repository, filterBuilder *image
 		trashGate:     trashGate,
 		logger:        logger,
 		markBudget:    defaultTrashMarkBudget,
+		sweepBudget:   defaultTrashSweepBudget,
 	}
 }
 
@@ -592,31 +609,98 @@ func (s *ImageTrasher) EmptyTrash(ctx context.Context, minAge time.Duration) (*s
 	}, errB.Build()
 }
 
-// sweepAsync 分批后台清扫，失败时通过注入的 logger 记录历史 ID 与路径，不丢弃错误。
+// sweepAsync 后台逐个清扫已标记删除的目录，避免阻塞 HTTP/GraphQL 请求。
 func (s *ImageTrasher) sweepAsync(targets []sweepTarget) {
+	if len(targets) == 0 {
+		return
+	}
 	go func() {
-		const batchSize = 64
-		for i := 0; i < len(targets); i += batchSize {
-			end := i + batchSize
-			if end > len(targets) {
-				end = len(targets)
-			}
-			batch := targets[i:end]
-			paths := make([]string, len(batch))
-			for j, target := range batch {
-				paths[j] = target.path
-			}
-			if err := s.sweeper.Sweep(paths); err != nil {
-				for _, target := range batch {
-					s.logger.Error("failed to sweep trash history",
-						zap.String("historyID", target.historyID),
-						zap.String("path", target.path),
-						zap.Error(err),
-					)
-				}
-			}
+		for _, target := range targets {
+			s.sweepDeletingDir(target)
 		}
 	}()
+}
+
+// sweepDeletingDir 在预算内物理清扫单个 deleting 目录。
+//
+// 每轮先以 trashGate 写权限等待该历史的在途读取结束，再执行删除：
+// 与图片读取共享同一闸门，应用自身的句柄不会与删除竞争。
+// 外部进程（杀毒、生成工具）的句柄不在闸门内，失败时退避重试越过其短暂占用；
+// 预算耗尽则保留目录（下一次清空回收站会再次处理），并且只上报一条错误。
+func (s *ImageTrasher) sweepDeletingDir(target sweepTarget) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.sweepBudget)
+	defer cancel()
+
+	var lastErr error
+	var blocker string
+	var probeErr error
+	probed := false
+
+	for round := 0; ; round++ {
+		err := s.sweepAttempt(ctx, target)
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		lastErr = err
+
+		if !isRetryableSweepError(err) || ctx.Err() != nil {
+			break
+		}
+		// 首次失败后探测阻塞文件：只做一次，避免每轮都遍历目录
+		if !probed {
+			probed = true
+			probeCtx, cancelProbe := context.WithTimeout(ctx, trashSweepAttemptTimeout)
+			blocker, probeErr = firstBlockingFile(probeCtx, target.path)
+			cancelProbe()
+		}
+		if !waitForRetry(ctx, trashSweepRetryBackoff(round)) {
+			break
+		}
+	}
+
+	fields := []zap.Field{
+		zap.String("historyID", target.historyID),
+		zap.String("path", target.path),
+		zap.Error(lastErr),
+	}
+	switch {
+	case blocker != "":
+		fields = append(fields, zap.String("blocker", blocker))
+	case probeErr != nil:
+		fields = append(fields, zap.String("blockerProbeError", probeErr.Error()))
+	}
+	s.logger.Error("failed to sweep trash history", fields...)
+}
+
+// sweepAttempt 取得该历史的闸门写权限后执行一次物理清扫。
+// 闸门键使用历史 ID（原名）而不是 deleting_ 目录名：
+// 在途读者持有的是重命名前历史路径的读权限，两者必须落在同一个键上。
+func (s *ImageTrasher) sweepAttempt(ctx context.Context, target sweepTarget) error {
+	waitCtx, cancel := context.WithTimeout(ctx, trashSweepAttemptTimeout)
+	defer cancel()
+
+	release, err := s.trashGate.Write(waitCtx, filepath.Join(s.rootDir, trashDirName, target.historyID))
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	return s.sweeper.Sweep([]string{target.path})
+}
+
+// isRetryableSweepError 判断清扫失败是否可能由句柄短暂占用引起：
+// Windows 上被占用表现为 Access is denied（fs.ErrPermission）或共享冲突，
+// 等待闸门超时说明仍有在途读取。其余错误（如磁盘故障）重试无意义。
+func isRetryableSweepError(err error) bool {
+	return errors.Is(err, fs.ErrPermission) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		isPlatformSharingViolation(err)
+}
+
+// trashSweepRetryBackoff 清扫失败后的退避：逐轮增长并封顶，避免忙轮询。
+func trashSweepRetryBackoff(round int) time.Duration {
+	delay := trashSweepRetryBaseDelay << min(round, 4)
+	return min(delay, time.Second)
 }
 
 // #endregion

@@ -4,6 +4,9 @@ package localfs
 
 import "fmt"
 
+// isPlatformSharingViolation 在非 Windows 平台没有共享冲突语义。
+func isPlatformSharingViolation(error) bool { return false }
+
 // systemTrashSweeper 非 Windows 平台不支持系统回收站，
 // 保持既有行为：不在启动时拒绝服务，而是把错误推迟到实际清扫时返回。
 type systemTrashSweeper struct{}

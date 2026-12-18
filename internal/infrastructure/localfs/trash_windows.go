@@ -3,12 +3,20 @@
 package localfs
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// isPlatformSharingViolation 判断错误是否为 Windows 的共享/锁冲突：
+// 文件被未共享删除的句柄占用时，删除可能返回这些错误而非 Access is denied。
+func isPlatformSharingViolation(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+}
 
 // shFileOpStructW 对应 Windows API 的 SHFILEOPSTRUCTW 结构
 type shFileOpStructW struct {

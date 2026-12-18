@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -717,6 +718,270 @@ func TestEmptyTrash_MarkBudgetBoundsWait(t *testing.T) {
 	res, err = ctx.imageTrasher.EmptyTrash(context.Background(), -1*time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, 1, res.ClearedCount)
+}
+
+// scriptedSweeper 是测试用清扫器：前 failures 次调用返回「文件被占用」错误，
+// 之后委托 inner 执行真实清扫；调用、失败次数可并发读取。
+type scriptedSweeper struct {
+	inner TrashSweeper
+
+	mu       sync.Mutex
+	failures int
+	calls    int
+	failed   int
+}
+
+func (s *scriptedSweeper) Sweep(paths []string) error {
+	s.mu.Lock()
+	s.calls++
+	failing := s.calls <= s.failures
+	s.mu.Unlock()
+
+	var err error
+	if failing {
+		// Windows 的 Access is denied 映射为 fs.ErrPermission
+		err = fmt.Errorf("failed to remove %s: %w", paths[0], fs.ErrPermission)
+	} else {
+		err = s.inner.Sweep(paths)
+	}
+
+	if err != nil {
+		s.mu.Lock()
+		s.failed++
+		s.mu.Unlock()
+	}
+	return err
+}
+
+func (s *scriptedSweeper) setFailures(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failures = n
+}
+
+func (s *scriptedSweeper) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func (s *scriptedSweeper) failureCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failed
+}
+
+// writeDeletingHistory 在回收站根下创建一个已标记删除的历史目录，
+// 模拟上一次清空回收站留下的待物理清扫目标。
+func writeDeletingHistory(t *testing.T, rootDir, historyID string) (deletingDir, coverPath string) {
+	t.Helper()
+	deletingDir = filepath.Join(rootDir, trashDirName, "deleting_"+historyID)
+	filesDir := filepath.Join(deletingDir, "files")
+	require.NoError(t, os.MkdirAll(filesDir, 0755))
+	coverPath = filepath.Join(filesDir, "cover.jpg")
+	require.NoError(t, os.WriteFile(coverPath, []byte("cover"), 0644))
+	return deletingDir, coverPath
+}
+
+// 物理清扫必须与图片读取共享同一路径闸门：
+// 在途封面读取（持有原历史目录键上的读权限）未释放时，清扫不得开始删除。
+func TestSweepAsync_WaitsForInFlightCoverRead(t *testing.T) {
+	ctx := newTestContext(t)
+	sweeper := &scriptedSweeper{inner: NewPhysicalDeleteSweeper()}
+	ctx.imageTrasher.sweeper = sweeper
+
+	const historyID = "trash_sweep_read"
+	deletingDir, _ := writeDeletingHistory(t, ctx.rootDir, historyID)
+
+	// 读者持有的是重命名前历史路径的读权限，应与清扫使用同一个闸门键
+	release, err := ctx.trashGate.Read(context.Background(),
+		filepath.Join(ctx.rootDir, trashDirName, historyID, "files", "cover.jpg"))
+	require.NoError(t, err)
+	t.Cleanup(release)
+
+	ctx.imageTrasher.sweepAsync([]sweepTarget{{historyID: historyID, path: deletingDir}})
+
+	// 读取未释放时，清扫不能进入删除阶段
+	assert.Never(t, func() bool { return sweeper.callCount() > 0 }, 150*time.Millisecond, 10*time.Millisecond)
+
+	release()
+
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(deletingDir)
+		return os.IsNotExist(statErr)
+	}, 2*time.Second, 20*time.Millisecond)
+}
+
+// 读者同时持有目录内文件的真实句柄与共享闸门读权限时，清扫必须等待而不是立即失败；
+// 读者在预算内释放后，同一次清扫应最终成功（覆盖「短暂占用最终成功」的真实句柄证据）。
+func TestSweepAsync_WaitsForReaderHoldingFileHandle(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("仅 Windows 在目录内存在未共享删除的句柄时拒绝删除")
+	}
+
+	ctx := newTestContext(t)
+	sweeper := &scriptedSweeper{inner: NewPhysicalDeleteSweeper()}
+	ctx.imageTrasher.sweeper = sweeper
+	ctx.imageTrasher.sweepBudget = 5 * time.Second
+
+	const historyID = "trash_sweep_handle_read"
+	deletingDir, coverPath := writeDeletingHistory(t, ctx.rootDir, historyID)
+
+	// 真实句柄：os.Open 在 Windows 上不共享删除，删除该文件会失败
+	cover, err := os.Open(coverPath)
+	require.NoError(t, err)
+	closeCover := sync.OnceFunc(func() { cover.Close() })
+	t.Cleanup(closeCover)
+
+	// 同时持有共享闸门读权限，模拟 GatedSourceProbe 的在途读取
+	release, err := ctx.trashGate.Read(context.Background(),
+		filepath.Join(ctx.rootDir, trashDirName, historyID, "files", "cover.jpg"))
+	require.NoError(t, err)
+	t.Cleanup(release)
+
+	ctx.imageTrasher.sweepAsync([]sweepTarget{{historyID: historyID, path: deletingDir}})
+
+	// 闸门读未释放时，清扫不得删除目录
+	assert.Never(t, func() bool {
+		_, statErr := os.Stat(deletingDir)
+		return os.IsNotExist(statErr)
+	}, 150*time.Millisecond, 10*time.Millisecond)
+
+	// 只释放闸门、真实句柄仍在：清扫会尝试并因共享冲突失败
+	release()
+	assert.Eventually(t, func() bool { return sweeper.failureCount() >= 1 }, 2*time.Second, 10*time.Millisecond)
+	assert.DirExists(t, deletingDir)
+
+	// 句柄在预算内释放：同一次清扫（没有再次清空回收站）应最终删除目录
+	closeCover()
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(deletingDir)
+		return os.IsNotExist(statErr)
+	}, 5*time.Second, 20*time.Millisecond)
+}
+
+// 短暂占用（前两次清扫失败）时，退避重试应最终成功删除目录。
+func TestSweepAsync_RetriesTransientFailure(t *testing.T) {
+	ctx := newTestContext(t)
+	sweeper := &scriptedSweeper{inner: NewPhysicalDeleteSweeper(), failures: 2}
+	ctx.imageTrasher.sweeper = sweeper
+	ctx.imageTrasher.sweepBudget = 5 * time.Second
+
+	const historyID = "trash_sweep_retry"
+	deletingDir, _ := writeDeletingHistory(t, ctx.rootDir, historyID)
+
+	ctx.imageTrasher.sweepAsync([]sweepTarget{{historyID: historyID, path: deletingDir}})
+
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(deletingDir)
+		return os.IsNotExist(statErr)
+	}, 5*time.Second, 20*time.Millisecond)
+	assert.GreaterOrEqual(t, sweeper.callCount(), 3, "两次失败后应重试成功")
+}
+
+// 同一批次内多个目录清扫失败时，每条上报只包含自己的目录，
+// 不得把同一个合并错误按目标重复上报。
+func TestEmptyTrash_SweepFailuresReportedPerDirectory(t *testing.T) {
+	core, observed := observer.New(zap.ErrorLevel)
+	sweeper := &scriptedSweeper{inner: NewPhysicalDeleteSweeper(), failures: 1 << 30}
+	trasher, rootDir := newTestTrasher(t, sweeper, zap.New(core))
+	trasher.sweepBudget = 300 * time.Millisecond
+
+	const historyIDA = "trash_sweep_fail_a"
+	const historyIDB = "trash_sweep_fail_b"
+	deletingA, _ := writeDeletingHistory(t, rootDir, historyIDA)
+	deletingB, _ := writeDeletingHistory(t, rootDir, historyIDB)
+
+	_, err := trasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.NoError(t, err)
+
+	logged := func() []observer.LoggedEntry {
+		return observed.FilterMessage("failed to sweep trash history").All()
+	}
+	assert.Eventually(t, func() bool { return len(logged()) == 2 }, 3*time.Second, 20*time.Millisecond)
+	assert.Never(t, func() bool { return len(logged()) > 2 }, 150*time.Millisecond, 10*time.Millisecond)
+
+	var reportedPaths []string
+	for _, entry := range logged() {
+		fields := entry.ContextMap()
+		dir, _ := fields["path"].(string)
+		reportedPaths = append(reportedPaths, dir)
+		errText, _ := fields["error"].(string)
+		assert.Contains(t, errText, dir, "上报的错误应指向它自己的目录")
+	}
+	assert.ElementsMatch(t, []string{deletingA, deletingB}, reportedPaths)
+}
+
+// 重试耗尽时目录保留（不丢失待删条目），下一次清空回收站仍会处理。
+func TestEmptyTrash_SweepExhaustedKeepsDeletingDir(t *testing.T) {
+	core, observed := observer.New(zap.ErrorLevel)
+	sweeper := &scriptedSweeper{inner: NewPhysicalDeleteSweeper(), failures: 1 << 30}
+	trasher, rootDir := newTestTrasher(t, sweeper, zap.New(core))
+	trasher.sweepBudget = 300 * time.Millisecond
+
+	const historyID = "trash_sweep_busy"
+	deletingDir, _ := writeDeletingHistory(t, rootDir, historyID)
+
+	_, err := trasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.NoError(t, err)
+
+	assert.Eventually(t, func() bool {
+		return len(observed.FilterMessage("failed to sweep trash history").All()) == 1
+	}, 2*time.Second, 20*time.Millisecond)
+	assert.DirExists(t, deletingDir)
+
+	// 占用消失后，下一次清空仍会清扫同一条目录
+	sweeper.setFailures(0)
+	_, err = trasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(deletingDir)
+		return os.IsNotExist(statErr)
+	}, 2*time.Second, 20*time.Millisecond)
+}
+
+// Windows 上目录内文件被未共享删除的句柄打开时，清扫应在预算内重试；
+// 耗尽后只上报一条，包含失败目录与探测到的阻塞文件；句柄释放后下一次清空继续处理。
+func TestEmptyTrash_SweepReportsBlockerOnce(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("仅 Windows 在目录内存在未共享删除的句柄时拒绝删除")
+	}
+
+	core, observed := observer.New(zap.ErrorLevel)
+	sweeper := &scriptedSweeper{inner: NewPhysicalDeleteSweeper()}
+	trasher, rootDir := newTestTrasher(t, sweeper, zap.New(core))
+	trasher.sweepBudget = 500 * time.Millisecond
+
+	const historyID = "trash_sweep_blocker"
+	deletingDir, coverPath := writeDeletingHistory(t, rootDir, historyID)
+
+	cover, err := os.Open(coverPath)
+	require.NoError(t, err)
+	closeCover := sync.OnceFunc(func() { cover.Close() })
+	t.Cleanup(closeCover)
+
+	_, err = trasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.NoError(t, err)
+
+	logged := func() []observer.LoggedEntry {
+		return observed.FilterMessage("failed to sweep trash history").All()
+	}
+	assert.Eventually(t, func() bool { return len(logged()) == 1 }, 3*time.Second, 20*time.Millisecond)
+	assert.Never(t, func() bool { return len(logged()) > 1 }, 150*time.Millisecond, 10*time.Millisecond)
+
+	fields := logged()[0].ContextMap()
+	assert.Equal(t, deletingDir, fields["path"])
+	assert.Equal(t, coverPath, fields["blocker"])
+	assert.DirExists(t, deletingDir)
+	assert.GreaterOrEqual(t, sweeper.failureCount(), 2, "预算内应发生过重试")
+
+	closeCover()
+	_, err = trasher.EmptyTrash(context.Background(), -1*time.Second)
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool {
+		_, statErr := os.Stat(deletingDir)
+		return os.IsNotExist(statErr)
+	}, 2*time.Second, 20*time.Millisecond)
 }
 
 // 一个长期被占用的历史不能独占预算：同一轮中其余历史仍会被标记删除。
