@@ -411,6 +411,20 @@ const init = once(() => {
     void markAsDismissed(id);
   }
 
+  // 标记图片时收起当前显示中的 NORMAL/LOW 后端通知 Toast，避免遮挡筛选操作控件。
+  // 只清理 toast 展示与调度跟踪，不写 readAt/dismissedAt：未读数与通知中心内容保持不变，
+  // 也不影响 useNotification 产生的本地 toast。HIGH 保持显示；
+  // 尚未显示（notBefore 在未来）的调度通知不处理，仍按时弹出。
+  function hideNonUrgentToasts() {
+    for (const n of scheduledNotifications.value.values()) {
+      if (n.priority === NotificationPriority.HIGH) continue;
+      // shownToastIds 记录已弹出的通知；未弹出的调度项留给时间到达时正常显示
+      if (!shownToastIds.has(n.id)) continue;
+      hideToast(n.id);
+      scheduledNotifications.value.delete(n.id);
+    }
+  }
+
   return {
     channels,
     unreadCount,
@@ -432,6 +446,7 @@ const init = once(() => {
     spawnToast,
     hideToast,
     dismissToast,
+    hideNonUrgentToasts,
     scheduledNotifications,
   };
 });

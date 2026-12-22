@@ -1,13 +1,18 @@
 // #region Mock Setup
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { mount, type VueWrapper } from "@vue/test-utils";
+import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import { nextTick, ref, type Ref } from "vue";
 import type { ImageFragment, SessionFragment } from "@/graphql/generated";
+import { ImageAction } from "@/graphql/generated";
 import Time from "@/utils/Time";
 
 const sessionHolder = vi.hoisted(() => ({
   current: undefined as unknown as Ref<SessionFragment | undefined>,
 }));
+
+// 标记入口与通知关闭是接线测试要观察的目标
+const markImageMock = vi.hoisted(() => vi.fn());
+const hideNonUrgentToastsMock = vi.hoisted(() => vi.fn());
 
 // 会话数据是本用例唯一要控制的外部输入：由用例直接推进轮次与当前图片
 function sessionRef(): Ref<SessionFragment | undefined> {
@@ -27,7 +32,11 @@ vi.mock("@/composables/useSessionNextDirectory", () => ({
 }));
 
 vi.mock("@/composables/useMarkImage", () => ({
-  default: () => ({ marking: ref(false), mark: vi.fn() }),
+  default: () => ({ marking: ref(false), mark: markImageMock }),
+}));
+
+vi.mock("@/composables/domain/useNotificationCenter", () => ({
+  default: () => ({ hideNonUrgentToasts: hideNonUrgentToastsMock }),
 }));
 
 vi.mock("@/composables/useNotification", () => ({
@@ -56,7 +65,7 @@ vi.mock("../components/SessionHeader.vue", () => ({
   default: { name: "SessionHeader", template: "<div />" },
 }));
 vi.mock("../components/SessionActions.vue", () => ({
-  default: { name: "SessionActions", template: "<div />" },
+  default: { name: "SessionActions", emits: ["mark"], template: "<div />" },
 }));
 vi.mock("../components/SessionProgressBar.vue", () => ({
   default: { name: "SessionProgressBar", template: "<div />" },
@@ -187,6 +196,7 @@ function roundFlashAttribute(wrapper: VueWrapper) {
 // #endregion
 
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.useFakeTimers();
   sessionRef().value = makeSession({ round: 1, image: makeImage("img-1") });
 });
@@ -243,5 +253,19 @@ describe("SessionView 换轮提示接线", () => {
     vi.advanceTimersByTime(ROUND_FLASH_FADE_OUT_MS);
     await nextTick();
     expect(roundFlashAttribute(wrapper)).toBe("idle");
+  });
+});
+
+describe("SessionView 标记图片接线", () => {
+  test("发起标记时本地关闭中低优先级后端通知 toast", async () => {
+    const wrapper = mountSession();
+    emitImageLoaded(wrapper, "img-1");
+    await nextTick();
+
+    wrapper.findComponent({ name: "SessionActions" }).vm.$emit("mark", ImageAction.KEEP);
+    await flushPromises();
+
+    expect(hideNonUrgentToastsMock).toHaveBeenCalledTimes(1);
+    expect(markImageMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -335,6 +335,7 @@ import {
 } from "../composables/useAutoNavigateAfterCommit";
 import useMarkImage from "@/composables/useMarkImage";
 import useNotification from "@/composables/useNotification";
+import useNotificationCenter from "@/composables/domain/useNotificationCenter";
 import useDisplayedImage, { type ImageLoadedEvent } from "@/composables/useDisplayedImage";
 import useImagePhaseDurations from "@/composables/useImagePhaseDurations";
 import useRatedRejectFlash from "@/composables/useRatedRejectFlash";
@@ -475,6 +476,7 @@ async function verifyNavigation(before: string): Promise<NavigationOutcome> {
 }
 
 const { showError, show: showNotification, remove: removeNotification } = useNotification();
+const { hideNonUrgentToasts } = useNotificationCenter();
 const { switchToNextDirectory } = useAutoNavigateAfterCommit(() => session.value, {
   resolveNextDirectory,
   createSession: async ({ directoryId, filter, targetKeep }) => {
@@ -684,6 +686,9 @@ async function markImage(id: string | undefined, action: ImageAction) {
   if (!id) {
     return;
   }
+  // 标记会切换图片：收起中低优先级的后端通知 toast，避免遮挡筛选操作控件。
+  // HIGH 通知与本地 toast 不受影响，也不写服务端已读/关闭状态。
+  hideNonUrgentToasts();
   if (autoRejectEnabled.value) {
     autoRejectRunning.value = true;
   }

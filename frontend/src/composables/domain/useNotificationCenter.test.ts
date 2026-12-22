@@ -106,6 +106,7 @@ vi.mock("@/graphql/generated", () => ({
 // #endregion
 
 import useNotificationCenter from "./useNotificationCenter";
+import useNotification from "@/composables/useNotification";
 
 // 构造 Apollo 形态的 GraphQL 错误：extensions.code 与服务端 apperror 的 code 一致
 function graphqlError(code: string, message = "server error"): CombinedGraphQLErrors {
@@ -545,6 +546,82 @@ describe("useNotificationCenter", () => {
       await markAllNotificationsAsRead();
 
       expect(mockMutate).not.toHaveBeenCalled();
+    });
+  });
+  // #endregion
+
+  // #region hideNonUrgentToasts
+  describe("hideNonUrgentToasts", () => {
+    // 每个 toast 拿到独立 id，便于区分后端通知 toast 与本地 toast
+    let nextToastId: number;
+    beforeEach(() => {
+      nextToastId = 1;
+      mockShowToast.mockImplementation(() => nextToastId++);
+    });
+
+    test("NORMAL / LOW 通知 toast 被本地关闭并移出调度列表", () => {
+      const { spawnToast, hideNonUrgentToasts, scheduledNotifications } = useNotificationCenter();
+
+      spawnToast(mockNotification({ id: "notif-normal", priority: "NORMAL" }));
+      spawnToast(mockNotification({ id: "notif-low", priority: "LOW" }));
+      hideNonUrgentToasts();
+
+      expect(mockRemoveToast).toHaveBeenCalledTimes(2);
+      expect(mockRemoveToast).toHaveBeenCalledWith(1);
+      expect(mockRemoveToast).toHaveBeenCalledWith(2);
+      expect(scheduledNotifications.value.has("notif-normal")).toBe(false);
+      expect(scheduledNotifications.value.has("notif-low")).toBe(false);
+    });
+
+    test("HIGH 通知 toast 保持显示", () => {
+      const { spawnToast, hideNonUrgentToasts, scheduledNotifications } = useNotificationCenter();
+
+      spawnToast(mockNotification({ id: "notif-high", priority: "HIGH" }));
+      hideNonUrgentToasts();
+
+      expect(mockRemoveToast).not.toHaveBeenCalled();
+      expect(scheduledNotifications.value.has("notif-high")).toBe(true);
+    });
+
+    test("不调用服务端状态更新，未读状态保持不变", () => {
+      const { spawnToast, hideNonUrgentToasts } = useNotificationCenter();
+
+      spawnToast(mockNotification({ id: "notif-normal", priority: "NORMAL", readAt: null }));
+      hideNonUrgentToasts();
+
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
+    test("本地 toast 不受影响", () => {
+      // 先弹出的本地提示（useNotification 产生）与后端通知 toast 共用全局 toast 队列
+      const localToastId = useNotification().show("本地提示", "success", 0);
+      const { spawnToast, hideNonUrgentToasts } = useNotificationCenter();
+
+      spawnToast(mockNotification({ id: "notif-normal", priority: "NORMAL" }));
+      hideNonUrgentToasts();
+
+      expect(mockRemoveToast).toHaveBeenCalledTimes(1);
+      expect(mockRemoveToast).toHaveBeenCalledWith(2);
+      expect(mockRemoveToast).not.toHaveBeenCalledWith(localToastId);
+    });
+
+    test("notBefore 在未来的通知不被取消，到达时间后仍按时弹出", () => {
+      mockIsFuture.mockImplementation(
+        ((v: unknown) => v === "2060-01-01") as unknown as () => boolean,
+      );
+      const { spawnToast, hideNonUrgentToasts, scheduledNotifications } = useNotificationCenter();
+
+      spawnToast(mockNotification({ id: "notif-future", notBefore: "2060-01-01" }));
+      hideNonUrgentToasts();
+
+      expect(mockRemoveToast).not.toHaveBeenCalled();
+      expect(scheduledNotifications.value.has("notif-future")).toBe(true);
+
+      // 时间到达：后续事件重新投递同一通知时正常弹出（未被本地关闭污染）
+      mockIsFuture.mockReturnValue(false);
+      spawnToast(mockNotification({ id: "notif-future", notBefore: "2060-01-01" }));
+
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
     });
   });
   // #endregion
