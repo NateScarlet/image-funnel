@@ -1007,5 +1007,107 @@ class TestAutoFormatReformatsExistingPrompt(unittest.TestCase):
                 self._process(pair, "6", "add", "Cat_Ears")
 
 
+class TestPromptWeightAcrossFormatSpellings(unittest.TestCase):
+    """模型格式转换造成的下划线与空格写法差异不应让调权误判已有 tag。"""
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.mkdtemp()
+        self._env_patch = patch.dict(
+            os.environ, {"IMAGE_FUNNEL_DATA_DIR": self.tmp_dir}
+        )
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+
+    def _set_model_format(self, ckpt_name: str, fmt: str) -> None:
+        config = ModelFormatConfig.load()
+        config.models[ckpt_name] = fmt
+        config.save()
+
+    def _make_pair(self, ckpt_name: str, node_text: str):
+        workflow = {
+            "nodes": [
+                {"id": "6", "type": "CLIPTextEncode", "widgets_values": [node_text]}
+            ],
+        }
+        prompt = {
+            "6": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": node_text, "clip": ["4", 0]},
+            },
+            "4": {
+                "class_type": "CheckpointLoaderSimple",
+                "inputs": {"ckpt_name": ckpt_name},
+            },
+        }
+        return WorkflowPromptPair(workflow, prompt), workflow, prompt
+
+    def test_get_weight_finds_anima_formatted_tag(self):
+        """anima 把 sample_tag 写成 sample tag，调权取值仍应找到已有权重。"""
+        self._set_model_format("animaModel.safetensors", "anima")
+        pair, _, _ = self._make_pair("animaModel.safetensors", "(sample tag:0.3),")
+        fragment = PromptFragment(pair, "6")
+        self.assertEqual(fragment.get_weight("sample_tag"), 0.3)
+
+    def test_modify_weight_updates_anima_formatted_tag_in_place(self):
+        """anima 中已有 sample tag 时，按 sample_tag 调权应原地更新而不追加重复项。"""
+        self._set_model_format("animaModel.safetensors", "anima")
+        pair, workflow, prompt = self._make_pair(
+            "animaModel.safetensors", "(sample tag:0.3),"
+        )
+        fragment = PromptFragment(pair, "6")
+        self.assertTrue(fragment.modify_weight("sample_tag", 0.9, skip_add=False))
+        self.assertEqual(workflow["nodes"][0]["widgets_values"][0], "(sample tag:0.9),")
+        self.assertEqual(prompt["6"]["inputs"]["text"], "(sample tag:0.9),")
+
+    def test_anima_score_tag_does_not_match_space_spelling(self):
+        """anima 保留 score_* 的下划线：score_9 与 score 9 是两个不同 tag。"""
+        self._set_model_format("animaModel.safetensors", "anima")
+        pair, workflow, prompt = self._make_pair(
+            "animaModel.safetensors", "(score 9:0.2), (score_9:0.5),"
+        )
+        fragment = PromptFragment(pair, "6")
+        self.assertEqual(fragment.get_weight("score_9"), 0.5)
+        self.assertTrue(fragment.modify_weight("score_9", 0.9, skip_add=False))
+        self.assertEqual(
+            workflow["nodes"][0]["widgets_values"][0],
+            "(score 9:0.2), (score_9:0.9),",
+        )
+        self.assertEqual(prompt["6"]["inputs"]["text"], "(score 9:0.2), (score_9:0.9),")
+
+    def test_disabled_node_does_not_match_other_spelling(self):
+        """disabled 跳过格式重排，sample_tag 与 sample tag 不应被视为同一条 tag。"""
+        self._set_model_format("disabledModel.safetensors", "disabled")
+        pair, workflow, prompt = self._make_pair(
+            "disabledModel.safetensors", "(sample tag:0.3),"
+        )
+        fragment = PromptFragment(pair, "6")
+        self.assertIsNone(fragment.get_weight("sample_tag"))
+        self.assertFalse(fragment.modify_weight("sample_tag", 0.9, skip_add=True))
+        self.assertEqual(workflow["nodes"][0]["widgets_values"][0], "(sample tag:0.3),")
+        self.assertEqual(prompt["6"]["inputs"]["text"], "(sample tag:0.3),")
+
+    def test_untraceable_node_does_not_match_other_spelling(self):
+        """模型不可追溯时不会按模型格式重排，不应猜测下划线/空格等价。"""
+        workflow = {
+            "nodes": [
+                {
+                    "id": "6",
+                    "type": "CLIPTextEncode",
+                    "widgets_values": ["(sample tag:0.3),"],
+                }
+            ]
+        }
+        prompt = {
+            "6": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": "(sample tag:0.3),"},
+            }
+        }
+        fragment = PromptFragment(WorkflowPromptPair(workflow, prompt), "6")
+        self.assertIsNone(fragment.get_weight("sample_tag"))
+
+
 if __name__ == "__main__":
     unittest.main()

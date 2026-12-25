@@ -25,7 +25,7 @@ from typing import (
 
 from graphql_utils import GraphQLClient, ProgressUpdate, progress_notification
 from .prompt_equivalence import prompt_digest, prompts_equivalent
-from .prompt_fragment import PromptFragment, RemovalHit
+from .prompt_fragment import PromptFragment, RemovalHit, prompt_spelling_candidates
 from .prompt_target import (
     clip_text_encode_node_ids,
     primary_target,
@@ -379,9 +379,7 @@ def _spellings(prompts: Iterable[str]) -> Set[str]:
     """提示词的匹配形态：原词、空格形态与下划线形态互通，三者都要尝试匹配。"""
     spellings: Set[str] = set()
     for prompt_str in prompts:
-        spellings.update(
-            (prompt_str, prompt_str.replace("_", " "), prompt_str.replace(" ", "_"))
-        )
+        spellings.update(prompt_spelling_candidates(prompt_str))
     return spellings
 
 

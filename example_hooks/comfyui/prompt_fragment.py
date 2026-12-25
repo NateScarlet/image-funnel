@@ -99,6 +99,36 @@ def _contains_prompt(area: str, prompt_str: str, raw: bool) -> bool:
     return any(target_lower in line for line in plain_area.splitlines())
 
 
+def prompt_spelling_candidates(prompt: str) -> Tuple[str, ...]:
+    """返回 prompt 及下划线/空格互换后的候选写法。
+
+    这里只枚举形态，不判断是否等价：是否同一条 tag 取决于目标节点生效的
+    模型提示词格式（例如 anima 保留 score_* 的下划线）。结果去重并保留
+    原始写法在前。
+    """
+    return tuple(
+        dict.fromkeys((prompt, prompt.replace("_", " "), prompt.replace(" ", "_")))
+    )
+
+
+def _compile_prompt_weight_patterns(
+    spellings: Sequence[str],
+) -> Tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    """按给定写法编译带权重、括号、裸词三种匹配模式。
+
+    tag 与 weight 使用命名组捕获，供查询权重和替换权重共用同一套模式。
+    """
+    alternatives = "|".join(re.escape(spelling) for spelling in spellings)
+    tag_pattern = f"(?P<tag>{alternatives})"
+    return (
+        re.compile(
+            rf"\(\s*{tag_pattern}\s*:\s*(?P<weight>[0-9.-]+)\s*\)", re.IGNORECASE
+        ),
+        re.compile(rf"\(\s*{tag_pattern}\s*\)", re.IGNORECASE),
+        re.compile(rf"(?<!\w){tag_pattern}(?!\w)", re.IGNORECASE),
+    )
+
+
 # #region 移除结果
 
 
@@ -339,6 +369,25 @@ class PromptFragment:
             hard,
         )
 
+    def _equivalent_prompt_spellings(self, target_prompt: str) -> Tuple[str, ...]:
+        """返回在目标节点生效提示词格式下与 target_prompt 等价的候选写法。
+
+        仅保留 format_text_for_node 后与目标一致的写法：anima/sdxl 的普通 tag
+        因此能互认下划线与空格；anima 保留 score_* 的下划线，disabled 或不可
+        追溯模型不做格式重排，这些情况仍只匹配原写法。
+        """
+        from .model_format import format_text_for_node
+
+        candidates = prompt_spelling_candidates(target_prompt)
+        formatted = {
+            candidate: format_text_for_node(self.accessor, self.node_id, candidate)
+            for candidate in candidates
+        }
+        canonical = formatted[target_prompt]
+        return tuple(
+            candidate for candidate in candidates if formatted[candidate] == canonical
+        )
+
     def get_weight(self, target_prompt: str) -> Optional[float]:
         """
         在当前片段文本中查找目标提示词的权重。
@@ -349,23 +398,22 @@ class PromptFragment:
 
         text = strip_comments(text)
 
-        escaped = re.escape(target_prompt)
+        pattern_with_weight, pattern_with_brackets, pattern_bare = (
+            _compile_prompt_weight_patterns(
+                self._equivalent_prompt_spellings(target_prompt)
+            )
+        )
 
         # 1. 匹配带权重的格式: (word:1.2)
-        pattern_with_weight = re.compile(
-            rf"\(\s*{escaped}\s*:\s*([0-9.-]+)\s*\)", re.IGNORECASE
-        )
         m = pattern_with_weight.search(text)
         if m:
-            return float(m.group(1))
+            return float(m.group("weight"))
 
         # 2. 匹配带括号无权重的格式: (word) → 默认权重 1.0
-        pattern_brackets = re.compile(rf"\(\s*{escaped}\s*\)", re.IGNORECASE)
-        if pattern_brackets.search(text):
+        if pattern_with_brackets.search(text):
             return 1.0
 
         # 3. 匹配裸词 → 默认权重 1.0
-        pattern_bare = re.compile(rf"(?<!\w){escaped}(?!\w)", re.IGNORECASE)
         if pattern_bare.search(text):
             return 1.0
 
@@ -383,11 +431,12 @@ class PromptFragment:
         if not isinstance(prompt_text, str):
             prompt_text = ""
 
+        spellings = self._equivalent_prompt_spellings(target_prompt)
         new_workflow_text, mod_wf = self._adjust_prompt_weight_in_text(
-            workflow_text, target_prompt, weight
+            workflow_text, target_prompt, weight, spellings
         )
         new_prompt_text, mod_pr = self._adjust_prompt_weight_in_text(
-            prompt_text, target_prompt, weight
+            prompt_text, target_prompt, weight, spellings
         )
 
         if mod_wf or mod_pr:
@@ -723,27 +772,33 @@ class PromptFragment:
 
     @staticmethod
     def _adjust_prompt_weight_in_text(
-        text: str, target_prompt: str, new_weight: float
+        text: str,
+        target_prompt: str,
+        new_weight: float,
+        spellings: Optional[Sequence[str]] = None,
     ) -> Tuple[str, bool]:
         """
         在文本中找到并更新特定提示词的权重为 new_weight。
         支持匹配格式：(word:weight)、(word) 以及裸词 word。
         只改写非注释区段，注释区段原样保留；目标词只出现在注释里时视为未找到。
+        模型提示词格式造成的等价拼写（下划线/空格）视为同一目标，替换时保留
+        文本中原本的写法。spellings 为目标节点生效格式下的等价写法；省略时
+        只匹配 target_prompt 本身。
         返回 (new_text, is_modified)。
         """
-        escaped_target = re.escape(target_prompt)
-
-        pattern_with_weight = re.compile(
-            rf"\(\s*{escaped_target}\s*:\s*[0-9.-]+\s*\)", re.IGNORECASE
+        if spellings is None:
+            spellings = (target_prompt,)
+        pattern_with_weight, pattern_with_brackets, pattern_bare = (
+            _compile_prompt_weight_patterns(spellings)
         )
-        pattern_with_brackets = re.compile(
-            rf"\(\s*{escaped_target}\s*\)", re.IGNORECASE
-        )
-        pattern_bare = re.compile(rf"(?<!\w){escaped_target}(?!\w)", re.IGNORECASE)
 
         modified = False
         new_segments: List[str] = []
-        target_lower = target_prompt.lower()
+        target_spellings_lower = [spelling.lower() for spelling in spellings]
+
+        def replace_with_weight(match: re.Match[str]) -> str:
+            tag = match.group("tag")
+            return f"({tag}:{new_weight})"
 
         for segment in iter_prompt_segments(text):
             # 注释区段原样保留：目标词只出现在注释里时不算命中
@@ -752,24 +807,25 @@ class PromptFragment:
                 continue
 
             # 粗检查：目标文本不在当前区段则跳过正则
-            if target_lower not in segment.text.lower():
+            segment_lower = segment.text.lower()
+            if not any(
+                spelling in segment_lower for spelling in target_spellings_lower
+            ):
                 new_segments.append(segment.text)
                 continue
 
             if pattern_with_weight.search(segment.text):
                 segment_text = pattern_with_weight.sub(
-                    f"({target_prompt}:{new_weight})", segment.text
+                    replace_with_weight, segment.text
                 )
                 modified = True
             elif pattern_with_brackets.search(segment.text):
                 segment_text = pattern_with_brackets.sub(
-                    f"({target_prompt}:{new_weight})", segment.text
+                    replace_with_weight, segment.text
                 )
                 modified = True
             elif pattern_bare.search(segment.text):
-                segment_text = pattern_bare.sub(
-                    f"({target_prompt}:{new_weight})", segment.text
-                )
+                segment_text = pattern_bare.sub(replace_with_weight, segment.text)
                 modified = True
             else:
                 segment_text = segment.text

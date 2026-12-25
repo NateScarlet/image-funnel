@@ -1316,6 +1316,73 @@ class TestPromptWeight(unittest.TestCase):
         )
 
 
+class TestPromptWeightAcrossModelFormats(unittest.TestCase):
+    """权重查找与档位展开应对齐模型提示词格式造成的下划线/空格写法差异。"""
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.mkdtemp()
+        self._env_patch = patch.dict(
+            os.environ, {"IMAGE_FUNNEL_DATA_DIR": self.tmp_dir}
+        )
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+
+    def _make_pair(self, ckpt_name: str, fmt: str, node_text: str):
+        config = ModelFormatConfig.load()
+        config.models[ckpt_name] = fmt
+        config.save()
+        workflow = {
+            "nodes": [
+                {"id": "6", "type": "CLIPTextEncode", "widgets_values": [node_text]}
+            ],
+        }
+        prompt = {
+            "6": {
+                "class_type": "CLIPTextEncode",
+                "inputs": {"text": node_text, "clip": ["4", 0]},
+            },
+            "4": {
+                "class_type": "CheckpointLoaderSimple",
+                "inputs": {"ckpt_name": ckpt_name},
+            },
+        }
+        return WorkflowPromptPair(workflow, prompt), workflow, prompt
+
+    def test_sdxl_formatted_tag_is_found_and_updated_in_place(self):
+        """sdxl 把 sample tag 写成 sample_tag，按空格写法调权也应原地更新。"""
+        pair, workflow, prompt = self._make_pair(
+            "sdxlModel.safetensors", "sdxl", "(sample_tag:0.3),"
+        )
+        fragment = PromptFragment(pair, "6")
+        self.assertEqual(fragment.get_weight("sample tag"), 0.3)
+        self.assertTrue(fragment.modify_weight("sample tag", 0.9, skip_add=False))
+        self.assertEqual(workflow["nodes"][0]["widgets_values"][0], "(sample_tag:0.9),")
+        self.assertEqual(prompt["6"]["inputs"]["text"], "(sample_tag:0.9),")
+
+    def test_prompt_steps_reads_current_weight_for_anima_formatted_tag(self):
+        """相对权重表达式应读到 anima 写法已有 tag 的当前权重。"""
+        pair, _, _ = self._make_pair(
+            "animaModel.safetensors", "anima", "(sample tag:0.3),"
+        )
+        fragment = PromptFragment(pair, "6")
+        steps = variant_engine.prompt_steps([fragment], "sample_tag", "x-0.1", False)
+        self.assertEqual(len(steps), 1)
+        self.assertAlmostEqual(steps[0], 0.2)
+
+    def test_anima_prompt_weight_range_keeps_single_formatted_tag(self):
+        """0:1 的每个档位都应更新同一 anima 写法 tag，而不是追加多份。"""
+        pair, workflow, prompt = self._make_pair(
+            "animaModel.safetensors", "anima", "(sample tag:0.5),"
+        )
+        fragment = PromptFragment(pair, "6")
+        count = _apply_prompt_weight_steps(pair, [fragment], "sample_tag", "0:1", False)
+        self.assertEqual(count, 11)
+        self.assertEqual(workflow["nodes"][0]["widgets_values"][0], "(sample tag:1.0),")
+        self.assertEqual(prompt["6"]["inputs"]["text"], "(sample tag:1.0),")
+
+
 # #endregion
 
 
