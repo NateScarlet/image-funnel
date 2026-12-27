@@ -1,0 +1,9 @@
+"""
+排序方向。
+"""
+enum OrderDirection @goModel(model: "main/internal/shared.OrderDirection") {
+  "升序：按字段由小到大排列"
+  ASC
+  "降序：按字段由大到小排列"
+  DESC
+}

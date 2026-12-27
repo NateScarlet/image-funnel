@@ -32,8 +32,8 @@ func (r *directoryResolver) Directories(ctx context.Context, obj *shared.Directo
 }
 
 // DirectoriesV2 is the resolver for the directoriesV2 field.
-func (r *directoryResolver) DirectoriesV2(ctx context.Context, obj *shared.DirectoryDTO, filterBy *shared.DirectoryFilters, first *int, after *string, last *int, before *string) (*shared.DirectoryConnectionDTO, error) {
-	return r.app.Directories(ctx, obj.ID, util.UnwrapPointer(filterBy), first, after, last, before)
+func (r *directoryResolver) DirectoriesV2(ctx context.Context, obj *shared.DirectoryDTO, filterBy *shared.DirectoryFilters, orderBy *shared.DirectoryOrderBy, first *int, after *string, last *int, before *string) (*shared.DirectoryConnectionDTO, error) {
+	return r.app.DirectoriesV2(ctx, obj.ID, util.UnwrapPointer(filterBy), orderBy, first, after, last, before)
 }
 
 // Images is the resolver for the images field.

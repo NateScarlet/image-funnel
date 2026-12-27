@@ -143,7 +143,7 @@ type ComplexityRoot struct {
 
 	Directory struct {
 		Directories   func(childComplexity int) int
-		DirectoriesV2 func(childComplexity int, filterBy *shared.DirectoryFilters, first *int, after *string, last *int, before *string) int
+		DirectoriesV2 func(childComplexity int, filterBy *shared.DirectoryFilters, orderBy *shared.DirectoryOrderBy, first *int, after *string, last *int, before *string) int
 		ID            func(childComplexity int) int
 		Images        func(childComplexity int, filterBy *shared.ImageFilters, first *int, after *string) int
 		LastSession   func(childComplexity int) int
@@ -608,7 +608,7 @@ type DirectoryResolver interface {
 	State(ctx context.Context, obj *shared.DirectoryDTO) (*shared.DirectoryStateDTO, error)
 	Stats(ctx context.Context, obj *shared.DirectoryDTO) (*shared.DirectoryStatsDTO, error)
 	Directories(ctx context.Context, obj *shared.DirectoryDTO) ([]*shared.DirectoryDTO, error)
-	DirectoriesV2(ctx context.Context, obj *shared.DirectoryDTO, filterBy *shared.DirectoryFilters, first *int, after *string, last *int, before *string) (*shared.DirectoryConnectionDTO, error)
+	DirectoriesV2(ctx context.Context, obj *shared.DirectoryDTO, filterBy *shared.DirectoryFilters, orderBy *shared.DirectoryOrderBy, first *int, after *string, last *int, before *string) (*shared.DirectoryConnectionDTO, error)
 	Images(ctx context.Context, obj *shared.DirectoryDTO, filterBy *shared.ImageFilters, first *int, after *string) (*shared.ImageConnectionDTO, error)
 	Notes(ctx context.Context, obj *shared.DirectoryDTO, filterBy *shared.NoteFilters, first *int, after *string) (*shared.NoteConnectionDTO, error)
 	LastSession(ctx context.Context, obj *shared.DirectoryDTO) (*shared.SessionDTO, error)
@@ -986,7 +986,7 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 			return 0, false
 		}
 
-		return e.complexity.Directory.DirectoriesV2(childComplexity, args["filterBy"].(*shared.DirectoryFilters), args["first"].(*int), args["after"].(*string), args["last"].(*int), args["before"].(*string)), true
+		return e.complexity.Directory.DirectoriesV2(childComplexity, args["filterBy"].(*shared.DirectoryFilters), args["orderBy"].(*shared.DirectoryOrderBy), args["first"].(*int), args["after"].(*string), args["last"].(*int), args["before"].(*string)), true
 	case "Directory.id":
 		if e.complexity.Directory.ID == nil {
 			break
@@ -2980,7 +2980,10 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputCreateNoteInput,
 		ec.unmarshalInputCreateSessionInput,
 		ec.unmarshalInputDeleteDeviceInput,
+		ec.unmarshalInputDirectoryBrowseFilter,
 		ec.unmarshalInputDirectoryFilters,
+		ec.unmarshalInputDirectoryOrderBy,
+		ec.unmarshalInputDirectorySelectionFilter,
 		ec.unmarshalInputDirectoryStateBrowseInput,
 		ec.unmarshalInputDirectoryStateDefaultInput,
 		ec.unmarshalInputDirectoryStateInput,
@@ -2992,6 +2995,7 @@ func (e *executableSchema) Exec(ctx context.Context) graphql.ResponseHandler {
 		ec.unmarshalInputFinishWebAuthnRegistrationInput,
 		ec.unmarshalInputHookAutocompleteInput,
 		ec.unmarshalInputImageFiltersInput,
+		ec.unmarshalInputIntComparison,
 		ec.unmarshalInputMarkImageInput,
 		ec.unmarshalInputMoveImagesInput,
 		ec.unmarshalInputNoteFiltersInput,
@@ -3249,6 +3253,8 @@ type Directory implements Node
   "子目录列表，支持筛选与分页"
   directoriesV2(
     filterBy: DirectoryFilters
+    "目录排序规则；省略等价于 NATURAL ASC，显式传入时 field 与 direction 必填"
+    orderBy: DirectoryOrderBy
     "正向分页时每页条目数"
     first: Int
     "正向分页时从该游标之后取页"
@@ -3275,13 +3281,83 @@ type Directory implements Node
 input DirectoryFilters
   @goModel(model: "main/internal/shared.DirectoryFilters") {
   """
-  目录ID列表，为null表示订阅所有目录，空数组表示不订阅任何目录
+  目录ID列表，为null表示不限制，空数组表示不匹配任何目录
   """
   id: [ID!]
   """
   按目录名模糊搜索（忽略大小写，包含即匹配）
   """
   query: String
+  """
+  目录是否已完成，按该目录自身有效筛选配置计算
+  """
+  isCompleted: Boolean
+  """
+  目录是否含有子目录
+  """
+  hasChild: Boolean
+  """
+  目录内受支持图片数量比较条件
+  """
+  imageCount: IntComparison
+  """
+  目录内未评级图片数量比较条件
+  """
+  unratedCount: IntComparison
+  """
+  创建筛选列表的命名可见资格：含子目录的目录始终保留，叶子按两个展示开关与未评级阈值过滤。
+  """
+  selection: DirectorySelectionFilter
+  """
+  浏览列表的命名可见资格：含子目录的目录始终保留，叶子按两个展示开关与未评级上限过滤。
+  """
+  browse: DirectoryBrowseFilter
+}
+
+"""
+创建筛选列表的命名可见资格开关与阈值。
+"""
+input DirectorySelectionFilter @goModel(model: "main/internal/shared.DirectorySelectionFilter") {
+  "是否显示已完成目录"
+  showCompleted: Boolean!
+  "是否显示未评级图片较少的叶子目录"
+  showSmallUnrated: Boolean!
+  "未评级图片数阈值；开关关闭时只隐藏叶子目录中未评级数小于该值的项"
+  minUnratedCount: Int!
+}
+
+"""
+浏览列表的命名可见资格开关与上限。
+"""
+input DirectoryBrowseFilter @goModel(model: "main/internal/shared.DirectoryBrowseFilter") {
+  "是否显示未完成目录"
+  showUncompleted: Boolean!
+  "是否显示未评级图片较多的叶子目录"
+  showLargeUnrated: Boolean!
+  "未评级图片数上限；开关关闭时只隐藏叶子目录中未评级数大于该值的项"
+  maxUnratedCount: Int!
+}
+
+"""
+整数字段的可选比较条件；省略的字段不限制，提供多个字段时按 AND 组合。
+"""
+input IntComparison @goModel(model: "main/internal/shared.IntComparison") {
+  "计数值等于该值"
+  eq: Int
+  "计数值大于或等于该值"
+  gte: Int
+  "计数值小于或等于该值"
+  lte: Int
+}
+
+"""
+目录排序规则；field 与 direction 均必填。
+"""
+input DirectoryOrderBy @goModel(model: "main/internal/shared.DirectoryOrderBy") {
+  "决定目录顺序的字段"
+  field: DirectoryOrderField!
+  "排序方向"
+  direction: OrderDirection!
 }
 
 type DirectoryConnection
@@ -3781,6 +3857,16 @@ type WriteActions @goModel(model: "main/internal/shared.WriteActions") {
   "排除操作写入的评分值"
   rejectRating: Int
 }`, BuiltIn: false},
+	{Name: "../../../graph/enums/directory_order_field.graphql", Input: `"""
+目录导航排序字段；NATURAL 不进入目录导航。
+"""
+enum DirectoryOrderField @goModel(model: "main/internal/shared.DirectoryOrderField") {
+  "不创建目录导航：NATURAL ASC 沿用现有目录名升序分页，NATURAL DESC 为其完全反向"
+  NATURAL
+  "渐进按最新图片时间排序：早期前缀可暂时不同，已冻结前缀稳定，未冻结后缀由后台继续排序"
+  PROGRESSIVE_LATEST_IMAGE_TIME
+}
+`, BuiltIn: false},
 	{Name: "../../../graph/enums/image_action.graphql", Input: `"""
 图片筛选操作类型，对应三态分类决策。
 """
@@ -3858,6 +3944,16 @@ enum NotificationStatus @goModel(model: "main/internal/shared.NotificationStatus
   已手动关闭，等同于已确认
   """
   DISMISSED
+}
+`, BuiltIn: false},
+	{Name: "../../../graph/enums/order_direction.graphql", Input: `"""
+排序方向。
+"""
+enum OrderDirection @goModel(model: "main/internal/shared.OrderDirection") {
+  "升序：按字段由小到大排列"
+  ASC
+  "降序：按字段由大到小排列"
+  DESC
 }
 `, BuiltIn: false},
 	{Name: "../../../graph/enums/pairing_request_status.graphql", Input: `enum PairingRequestStatus @goModel(model: "main/internal/shared.PairingRequestStatus") {
@@ -4744,26 +4840,31 @@ func (ec *executionContext) field_Directory_directoriesV2_args(ctx context.Conte
 		return nil, err
 	}
 	args["filterBy"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "first", ec.unmarshalOInt2ᚖint)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "orderBy", ec.unmarshalODirectoryOrderBy2ᚖmainᚋinternalᚋsharedᚐDirectoryOrderBy)
 	if err != nil {
 		return nil, err
 	}
-	args["first"] = arg1
-	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "after", ec.unmarshalOString2ᚖstring)
+	args["orderBy"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "first", ec.unmarshalOInt2ᚖint)
 	if err != nil {
 		return nil, err
 	}
-	args["after"] = arg2
-	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "last", ec.unmarshalOInt2ᚖint)
+	args["first"] = arg2
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "after", ec.unmarshalOString2ᚖstring)
 	if err != nil {
 		return nil, err
 	}
-	args["last"] = arg3
-	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "before", ec.unmarshalOString2ᚖstring)
+	args["after"] = arg3
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "last", ec.unmarshalOInt2ᚖint)
 	if err != nil {
 		return nil, err
 	}
-	args["before"] = arg4
+	args["last"] = arg4
+	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "before", ec.unmarshalOString2ᚖstring)
+	if err != nil {
+		return nil, err
+	}
+	args["before"] = arg5
 	return args, nil
 }
 
@@ -6888,7 +6989,7 @@ func (ec *executionContext) _Directory_directoriesV2(ctx context.Context, field 
 		ec.fieldContext_Directory_directoriesV2,
 		func(ctx context.Context) (any, error) {
 			fc := graphql.GetFieldContext(ctx)
-			return ec.resolvers.Directory().DirectoriesV2(ctx, obj, fc.Args["filterBy"].(*shared.DirectoryFilters), fc.Args["first"].(*int), fc.Args["after"].(*string), fc.Args["last"].(*int), fc.Args["before"].(*string))
+			return ec.resolvers.Directory().DirectoriesV2(ctx, obj, fc.Args["filterBy"].(*shared.DirectoryFilters), fc.Args["orderBy"].(*shared.DirectoryOrderBy), fc.Args["first"].(*int), fc.Args["after"].(*string), fc.Args["last"].(*int), fc.Args["before"].(*string))
 		},
 		nil,
 		ec.marshalNDirectoryConnection2ᚖmainᚋinternalᚋsharedᚐDirectoryConnectionDTO,
@@ -19247,6 +19348,47 @@ func (ec *executionContext) unmarshalInputDeleteDeviceInput(ctx context.Context,
 	return it, nil
 }
 
+func (ec *executionContext) unmarshalInputDirectoryBrowseFilter(ctx context.Context, obj any) (shared.DirectoryBrowseFilter, error) {
+	var it shared.DirectoryBrowseFilter
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"showUncompleted", "showLargeUnrated", "maxUnratedCount"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "showUncompleted":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("showUncompleted"))
+			data, err := ec.unmarshalNBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ShowUncompleted = data
+		case "showLargeUnrated":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("showLargeUnrated"))
+			data, err := ec.unmarshalNBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ShowLargeUnrated = data
+		case "maxUnratedCount":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("maxUnratedCount"))
+			data, err := ec.unmarshalNInt2int(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.MaxUnratedCount = data
+		}
+	}
+
+	return it, nil
+}
+
 func (ec *executionContext) unmarshalInputDirectoryFilters(ctx context.Context, obj any) (shared.DirectoryFilters, error) {
 	var it shared.DirectoryFilters
 	asMap := map[string]any{}
@@ -19254,7 +19396,7 @@ func (ec *executionContext) unmarshalInputDirectoryFilters(ctx context.Context, 
 		asMap[k] = v
 	}
 
-	fieldsInOrder := [...]string{"id", "query"}
+	fieldsInOrder := [...]string{"id", "query", "isCompleted", "hasChild", "imageCount", "unratedCount", "selection", "browse"}
 	for _, k := range fieldsInOrder {
 		v, ok := asMap[k]
 		if !ok {
@@ -19275,6 +19417,123 @@ func (ec *executionContext) unmarshalInputDirectoryFilters(ctx context.Context, 
 				return it, err
 			}
 			it.Query = data
+		case "isCompleted":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("isCompleted"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.IsCompleted = data
+		case "hasChild":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("hasChild"))
+			data, err := ec.unmarshalOBoolean2ᚖbool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.HasChild = data
+		case "imageCount":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("imageCount"))
+			data, err := ec.unmarshalOIntComparison2ᚖmainᚋinternalᚋsharedᚐIntComparison(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ImageCount = data
+		case "unratedCount":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("unratedCount"))
+			data, err := ec.unmarshalOIntComparison2ᚖmainᚋinternalᚋsharedᚐIntComparison(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.UnratedCount = data
+		case "selection":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("selection"))
+			data, err := ec.unmarshalODirectorySelectionFilter2ᚖmainᚋinternalᚋsharedᚐDirectorySelectionFilter(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Selection = data
+		case "browse":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("browse"))
+			data, err := ec.unmarshalODirectoryBrowseFilter2ᚖmainᚋinternalᚋsharedᚐDirectoryBrowseFilter(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Browse = data
+		}
+	}
+
+	return it, nil
+}
+
+func (ec *executionContext) unmarshalInputDirectoryOrderBy(ctx context.Context, obj any) (shared.DirectoryOrderBy, error) {
+	var it shared.DirectoryOrderBy
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"field", "direction"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "field":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("field"))
+			data, err := ec.unmarshalNDirectoryOrderField2mainᚋinternalᚋenumᚐEnum(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Field = data
+		case "direction":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("direction"))
+			data, err := ec.unmarshalNOrderDirection2mainᚋinternalᚋenumᚐEnum(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Direction = data
+		}
+	}
+
+	return it, nil
+}
+
+func (ec *executionContext) unmarshalInputDirectorySelectionFilter(ctx context.Context, obj any) (shared.DirectorySelectionFilter, error) {
+	var it shared.DirectorySelectionFilter
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"showCompleted", "showSmallUnrated", "minUnratedCount"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "showCompleted":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("showCompleted"))
+			data, err := ec.unmarshalNBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ShowCompleted = data
+		case "showSmallUnrated":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("showSmallUnrated"))
+			data, err := ec.unmarshalNBoolean2bool(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.ShowSmallUnrated = data
+		case "minUnratedCount":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("minUnratedCount"))
+			data, err := ec.unmarshalNInt2int(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.MinUnratedCount = data
 		}
 	}
 
@@ -19714,6 +19973,47 @@ func (ec *executionContext) unmarshalInputImageFiltersInput(ctx context.Context,
 				return it, err
 			}
 			it.Query = data
+		}
+	}
+
+	return it, nil
+}
+
+func (ec *executionContext) unmarshalInputIntComparison(ctx context.Context, obj any) (shared.IntComparison, error) {
+	var it shared.IntComparison
+	asMap := map[string]any{}
+	for k, v := range obj.(map[string]any) {
+		asMap[k] = v
+	}
+
+	fieldsInOrder := [...]string{"eq", "gte", "lte"}
+	for _, k := range fieldsInOrder {
+		v, ok := asMap[k]
+		if !ok {
+			continue
+		}
+		switch k {
+		case "eq":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("eq"))
+			data, err := ec.unmarshalOInt2ᚖint(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Eq = data
+		case "gte":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("gte"))
+			data, err := ec.unmarshalOInt2ᚖint(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Gte = data
+		case "lte":
+			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("lte"))
+			data, err := ec.unmarshalOInt2ᚖint(ctx, v)
+			if err != nil {
+				return it, err
+			}
+			it.Lte = data
 		}
 	}
 
@@ -26455,6 +26755,16 @@ func (ec *executionContext) marshalNDirectoryEdge2ᚖmainᚋinternalᚋsharedᚐ
 	return ec._DirectoryEdge(ctx, sel, v)
 }
 
+func (ec *executionContext) unmarshalNDirectoryOrderField2mainᚋinternalᚋenumᚐEnum(ctx context.Context, v any) (enum.Enum[shared.DirectoryOrderFieldMeta], error) {
+	var res enum.Enum[shared.DirectoryOrderFieldMeta]
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNDirectoryOrderField2mainᚋinternalᚋenumᚐEnum(ctx context.Context, sel ast.SelectionSet, v enum.Enum[shared.DirectoryOrderFieldMeta]) graphql.Marshaler {
+	return v
+}
+
 func (ec *executionContext) unmarshalNDirectoryStateInput2ᚖmainᚋinternalᚋsharedᚐDirectoryStateDTO(ctx context.Context, v any) (*shared.DirectoryStateDTO, error) {
 	res, err := ec.unmarshalInputDirectoryStateInput(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
@@ -26708,13 +27018,13 @@ func (ec *executionContext) marshalNImage2ᚖmainᚋinternalᚋsharedᚐImageDTO
 	return ec._Image(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalNImageAction2mainᚋinternalᚋenumᚐEnum(ctx context.Context, v any) (enum.Enum[shared.ImageActionMeta], error) {
-	var res enum.Enum[shared.ImageActionMeta]
+func (ec *executionContext) unmarshalNImageAction2mainᚋinternalᚋenumᚐEnum(ctx context.Context, v any) (shared.ImageAction, error) {
+	var res shared.ImageAction
 	err := res.UnmarshalGQL(v)
 	return res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalNImageAction2mainᚋinternalᚋenumᚐEnum(ctx context.Context, sel ast.SelectionSet, v enum.Enum[shared.ImageActionMeta]) graphql.Marshaler {
+func (ec *executionContext) marshalNImageAction2mainᚋinternalᚋenumᚐEnum(ctx context.Context, sel ast.SelectionSet, v shared.ImageAction) graphql.Marshaler {
 	return v
 }
 
@@ -27363,6 +27673,16 @@ func (ec *executionContext) unmarshalNNotificationStatus2mainᚋinternalᚋenum�
 }
 
 func (ec *executionContext) marshalNNotificationStatus2mainᚋinternalᚋenumᚐEnum(ctx context.Context, sel ast.SelectionSet, v shared.NotificationStatus) graphql.Marshaler {
+	return v
+}
+
+func (ec *executionContext) unmarshalNOrderDirection2mainᚋinternalᚋenumᚐEnum(ctx context.Context, v any) (enum.Enum[shared.OrderDirectionMeta], error) {
+	var res enum.Enum[shared.OrderDirectionMeta]
+	err := res.UnmarshalGQL(v)
+	return res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalNOrderDirection2mainᚋinternalᚋenumᚐEnum(ctx context.Context, sel ast.SelectionSet, v enum.Enum[shared.OrderDirectionMeta]) graphql.Marshaler {
 	return v
 }
 
@@ -28315,11 +28635,35 @@ func (ec *executionContext) marshalODevice2ᚖmainᚋinternalᚋsharedᚐDeviceD
 	return ec._Device(ctx, sel, v)
 }
 
+func (ec *executionContext) unmarshalODirectoryBrowseFilter2ᚖmainᚋinternalᚋsharedᚐDirectoryBrowseFilter(ctx context.Context, v any) (*shared.DirectoryBrowseFilter, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputDirectoryBrowseFilter(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
 func (ec *executionContext) unmarshalODirectoryFilters2ᚖmainᚋinternalᚋsharedᚐDirectoryFilters(ctx context.Context, v any) (*shared.DirectoryFilters, error) {
 	if v == nil {
 		return nil, nil
 	}
 	res, err := ec.unmarshalInputDirectoryFilters(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalODirectoryOrderBy2ᚖmainᚋinternalᚋsharedᚐDirectoryOrderBy(ctx context.Context, v any) (*shared.DirectoryOrderBy, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputDirectoryOrderBy(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) unmarshalODirectorySelectionFilter2ᚖmainᚋinternalᚋsharedᚐDirectorySelectionFilter(ctx context.Context, v any) (*shared.DirectorySelectionFilter, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputDirectorySelectionFilter(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
@@ -28541,6 +28885,14 @@ func (ec *executionContext) marshalOInt2ᚖint(ctx context.Context, sel ast.Sele
 	_ = ctx
 	res := graphql.MarshalInt(*v)
 	return res
+}
+
+func (ec *executionContext) unmarshalOIntComparison2ᚖmainᚋinternalᚋsharedᚐIntComparison(ctx context.Context, v any) (*shared.IntComparison, error) {
+	if v == nil {
+		return nil, nil
+	}
+	res, err := ec.unmarshalInputIntComparison(ctx, v)
+	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
 func (ec *executionContext) marshalONode2mainᚋinternalᚋinterfacesᚋgraphqlᚐNode(ctx context.Context, sel ast.SelectionSet, v Node) graphql.Marshaler {

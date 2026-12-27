@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"log"
+	mrand "math/rand"
 	"net/http"
 	"os"
 	"os/exec"
@@ -25,6 +28,7 @@ import (
 	appsession "main/internal/application/session"
 	ddevice "main/internal/domain/device"
 	domdirectory "main/internal/domain/directory"
+	"main/internal/domain/directorynavigation"
 	"main/internal/domain/image"
 	"main/internal/domain/note"
 	domnotification "main/internal/domain/notification"
@@ -69,6 +73,12 @@ import (
 )
 
 const defaultPort = "34898"
+
+const (
+	directoryNavigationWorkers       = 4
+	directoryNavigationInitialBudget = 100 * time.Millisecond
+	directoryNavigationIdleTTL       = 72 * time.Hour
+)
 
 var version = "dev"
 
@@ -336,6 +346,27 @@ func main() {
 	directoryDTOFactory := appdirectory.NewDTOFactory(imageDTOFactory)
 	filterBuilder := domdirectory.NewFilterBuilder()
 
+	// 目录导航共享服务级固定工作池；ID 种子与随机排列源在最外层构造。
+	var navigationSeedBytes [8]byte
+	if _, err := rand.Read(navigationSeedBytes[:]); err != nil {
+		logger.Fatal("failed to seed directory navigation ids", zap.Error(err))
+	}
+	navigationNextID := binary.LittleEndian.Uint64(navigationSeedBytes[:])
+	navigationPool := concurrency.NewFixedTaskPool(directoryNavigationWorkers)
+	defer navigationPool.Close()
+	navigationGateway := appdirectory.NewNavigationGateway(dirSvc, dirRepo, dirAnalyzer)
+	navigationService, navigationCleanup := directorynavigation.NewService(directorynavigation.Options{
+		Gateway:       navigationGateway,
+		Scheduler:     navigationPool,
+		Shuffle:       mrand.New(mrand.NewSource(time.Now().UnixNano())).Shuffle,
+		Now:           time.Now,
+		After:         time.After,
+		NextID:        func() uint64 { navigationNextID++; return navigationNextID },
+		IdleTTL:       directoryNavigationIdleTTL,
+		InitialBudget: directoryNavigationInitialBudget,
+	})
+	defer navigationCleanup()
+
 	directoryHandler := appdirectory.NewHandler(
 		safeLogger,
 		dirAnalyzer,
@@ -344,6 +375,7 @@ func main() {
 		dirRepo,
 		dirSvc,
 		fileChangedTopic,
+		navigationService,
 	)
 
 	sessionHandler := appsession.NewHandler(

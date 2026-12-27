@@ -304,7 +304,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick, shallowRef, useTemplateRef, watch, watchEffect } from "vue";
+import { ref, computed, nextTick, useTemplateRef } from "vue";
 import { useHotkeys } from "@/composables/useHotkeys";
 import { useDirectoryState } from "../composables/useDirectoryState";
 import { useRoute, useRouter } from "vue-router";
@@ -317,8 +317,6 @@ import {
   mdiArrowUp,
   mdiMenu,
 } from "@mdi/js";
-import useAsyncTask from "@/composables/useAsyncTask";
-import SingleFlightGroup from "@/utils/SingleFlightGroup";
 import { formatDate } from "@/utils/date";
 import type { DirectoryFragment } from "../graphql/generated";
 import useDirectories, {
@@ -326,7 +324,8 @@ import useDirectories, {
   showLargeUnrated,
   showUncompletedDirectories,
 } from "@/composables/useDirectories";
-import { evaluateDirectoryVisibility } from "@/utils/directoryVisibility";
+import { buildBrowseDirectoryFilter, browseDirectoryOrder } from "@/utils/directoryNavigation";
+import useBrowseSiblingNavigation from "@/composables/useBrowseSiblingNavigation";
 import SubdirectoryGrid from "../components/SubdirectoryGrid.vue";
 import DirectoryBreadcrumb from "../components/DirectoryBreadcrumb.vue";
 import ImageGrid from "../components/ImageGrid.vue";
@@ -337,12 +336,6 @@ import DeviceManagerButton from "../components/DeviceManagerButton.vue";
 import NotificationCenterButton from "../components/NotificationCenterButton.vue";
 import TrashHistoryButton from "../components/TrashHistoryButton.vue";
 import { useDevices } from "@/composables/useDevices.ts";
-import {
-  findNextDirectory,
-  findPreviousDirectory,
-  sortDirectoryOrder,
-} from "@/utils/directoryOrder";
-import { getBrowseCursor, setBrowseCursor } from "@/composables/useDirectoryCursor";
 import { captureViewerEvent } from "@/utils/telemetry";
 
 const { pairingRequests } = useDevices();
@@ -428,11 +421,12 @@ function goToParent() {
 // #region 目录与子目录查询
 const loadingCount = ref(0);
 
-// 查询当前目录自身元数据
+// 查询当前目录自身元数据；显式声明目录导航排序，first:0 仅取元数据不推进导航
 const { currentDirectory } = useDirectories(
   () => ({
     id: currentDirectoryId.value,
     first: 0,
+    orderBy: browseDirectoryOrder,
   }),
   { loadingCount },
 );
@@ -441,171 +435,29 @@ const { currentDirectory } = useDirectories(
 // 推导父目录 ID。若当前已经在根目录，则不加载父目录
 const parentDirectoryId = computed(() => {
   if (!currentDirectoryId.value) return undefined;
-  return currentDirectory.value?.parentId || "";
+  const current = currentDirectory.value;
+  // 等待路由对应目录的元数据就绪，避免切换途中的空值被当成父目录变化
+  if (!current || current.id !== currentDirectoryId.value) return undefined;
+  return current.parentId ?? undefined;
 });
 
-// 查询父目录的子目录列表（当 parentDirectoryId 为空或 undefined 时跳过）
-const {
-  directories: siblingCandidates,
-  hasNextPage: siblingsHasNextPage,
-  hasPreviousPage: siblingsHasPreviousPage,
-  fetchMore: fetchMoreSiblings,
-} = useDirectories(
-  () => {
-    if (!parentDirectoryId.value) {
-      return { id: "" };
-    }
-    return { id: parentDirectoryId.value };
-  },
-  {
-    maxUnratedCount: maxUnratedCount,
-    showLargeUnrated,
-  },
-);
-
-// #region 同级目录分页
-// 进入目录时只需加载到它所在页为止；之后按导航方向一次取一页，不做全量加载。
-// 以父目录 id 为键单飞串行：并发加载会被 useRelayConnection 的重入保护直接跳过而空转。
-const siblingsFlight = new SingleFlightGroup();
-
-async function loadSiblingsUntilCurrent(parentId: string, signal: AbortSignal): Promise<void> {
-  await siblingsFlight.do(
-    parentId,
-    async (flightSignal) => {
-      while (
-        !flightSignal.aborted &&
-        !siblingCandidates.value.some((entry) => entry.dir.id === currentDirectoryId.value) &&
-        siblingsHasNextPage.value
-      ) {
-        const loadedCount = siblingCandidates.value.length;
-        await fetchMoreSiblings("forward");
-        // 已加载数量没有增长说明分页已无法推进，避免变成无上限的请求循环
-        if (siblingCandidates.value.length <= loadedCount) return;
-      }
-    },
-    signal,
-  );
-}
-
-// 无父目录（位于根目录）时不加载，父目录连接不存在时也不会发起额外请求
-useAsyncTask({
-  // 已加载数量只用于让任务在分页推进后重新就绪，实际加载由循环串行完成
-  args: () =>
-    parentDirectoryId.value
-      ? [parentDirectoryId.value, currentDirectoryId.value, siblingCandidates.value.length]
-      : undefined,
-  task: (parentId, _currentId, _loadedCount, ctx) =>
-    loadSiblingsUntilCurrent(parentId, ctx.signal()),
-});
-
-/** 相邻目录不在已加载页时，按方向只取一页 */
-async function loadSiblingPage(direction: "forward" | "backward"): Promise<void> {
-  await fetchMoreSiblings(direction);
-  await nextTick();
-}
-
-// 对同级目录进行与子目录列表一致的过滤和排序；所在页尚未加载的目录没有位置
-const siblingEntries = computed(() => {
-  const visibility = {
+// 同级目录浏览筛选：与子目录网格共用 browse 命名条件与降序渐进排序
+const siblingFilter = computed(() =>
+  buildBrowseDirectoryFilter({
+    query: "",
     showUncompleted: showUncompletedDirectories.value,
     showLargeUnrated: showLargeUnrated.value,
-    unratedLimit: maxUnratedCount.value,
-  };
-
-  return sortDirectoryOrder(
-    siblingCandidates.value.map(({ dir, stats, pageAnchor, serverCursor }) => {
-      const { isFilteredOut, isForcedShown } = evaluateDirectoryVisibility(dir, stats, visibility);
-
-      return {
-        id: dir.id,
-        dir,
-        stats,
-        isFilteredOut,
-        isForcedShown,
-        pageAnchor,
-        serverCursor,
-      };
-    }),
-    // 浏览视图保持原有顺序：最新图片时间越晚越靠前
-    "newest-first",
-  );
-});
-
-const processedSiblings = computed(() =>
-  siblingEntries.value.filter((item) => !item.isFilteredOut || item.isForcedShown),
+    maxUnratedCount: maxUnratedCount.value,
+  }),
 );
 
-// #region 游标锚定的同级导航
-// 进入目录或筛选开关变化时重新生成游标；分页加载更多与统计数据更新不改变已锚定的位置
-const browseCursor = shallowRef(getBrowseCursor());
-const cursorRevision = ref(0);
-const frozenCursorRevision = ref(-1);
-
-watch(
-  [currentDirectoryId, maxUnratedCount, showLargeUnrated, showUncompletedDirectories],
-  () => {
-    cursorRevision.value += 1;
-    browseCursor.value = undefined;
-    setBrowseCursor(undefined);
-  },
-  { immediate: true },
-);
-
-watchEffect(() => {
-  const revision = cursorRevision.value;
-  if (frozenCursorRevision.value === revision) return;
-
-  const currentEntry = processedSiblings.value.find((item) => item.id === currentDirectoryId.value);
-  if (!currentEntry) return;
-
-  // 直接使用列表渲染该目录所用的排序键，不重新计算
-  browseCursor.value = currentEntry.sortKey;
-  setBrowseCursor(currentEntry.sortKey);
-
-  // 统计信息到达后重新生成一次排序键，随后冻结，避免筛选期间目录状态变化导致位置漂移
-  if (currentEntry.stats) {
-    frozenCursorRevision.value = revision;
-  }
+// 同级目录的上一项/下一项全部通过服务端游标查询，不在本地排序或插入
+const { previousSibling: prevSibling, nextSibling } = useBrowseSiblingNavigation({
+  parentId: parentDirectoryId,
+  currentDirectoryId,
+  filterBy: siblingFilter,
+  orderBy: browseDirectoryOrder,
 });
-
-// 当前目录位于已加载列表边界、且该方向仍有页时，取一页让相邻项可见；
-// 其余情况保持「推进页数等于实际需要的页数」。
-useAsyncTask<void, [boolean, boolean, number]>({
-  args: () => {
-    const cursor = browseCursor.value;
-    const list = processedSiblings.value;
-    if (!cursor || list.length === 0) return undefined;
-
-    const index = list.findIndex((item) => item.id === currentDirectoryId.value);
-    if (index < 0) return undefined;
-
-    const needPrevious = index === 0 && Boolean(siblingsHasPreviousPage.value);
-    const needNext = index === list.length - 1 && Boolean(siblingsHasNextPage.value);
-    if (!needPrevious && !needNext) return undefined;
-
-    return [needPrevious, needNext, list.length];
-  },
-  async task(needPrevious, needNext, _listLength, ctx) {
-    if (needPrevious) await loadSiblingPage("backward");
-    if (ctx.signal().aborted) return;
-    if (needNext) await loadSiblingPage("forward");
-  },
-});
-
-// 上一个同级目录
-const prevSibling = computed(() => {
-  const cursor = browseCursor.value;
-  if (!cursor) return undefined;
-  return findPreviousDirectory(processedSiblings.value, cursor)?.dir;
-});
-
-// 下一个同级目录
-const nextSibling = computed(() => {
-  const cursor = browseCursor.value;
-  if (!cursor) return undefined;
-  return findNextDirectory(processedSiblings.value, cursor)?.dir;
-});
-// #endregion
 
 // 提取目录名用于 UI 展示
 function getDirName(relPath: string): string {

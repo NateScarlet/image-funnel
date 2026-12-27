@@ -19,6 +19,8 @@ export interface AutoNavigateAfterCommitDeps {
   resolveNextDirectory: () => Promise<string | undefined>;
   /** 用上次配置创建下一筛选会话；解析为空表示失败 */
   createSession: (input: CreateNextSessionInput) => Promise<SessionFragment | undefined>;
+  /** 下一会话创建成功后，把已解析的后继边设为新的当前导航项 */
+  enterNextDirectory: (directoryId: string) => void;
   /** 进入创建好的筛选会话 */
   navigateToSession: (sessionId: string) => Promise<unknown> | void;
   /** 没有下一个目录时回到主页 */
@@ -111,7 +113,7 @@ export function useAutoNavigateAfterCommit(
     try {
       deps.capture({ ...context(), step: "navigation-started" });
 
-      // 提交完成后再决定目标：导航前补齐分页与统计，并按当前状态重新判定完成度
+      // 提交完成后直接基于当前内存导航上下文解析后继目录，不再重新扫描统计或本地排序
       deps.capture({ ...context(), step: "decision-started" });
       const directoryId = await deps.resolveNextDirectory();
       deps.capture({
@@ -140,6 +142,8 @@ export function useAutoNavigateAfterCommit(
         }
 
         deps.capture({ ...context(), step: "session-created", nextDirectoryId: directoryId });
+        // 创建成功后才推进导航上下文；创建失败时保留原游标，重试仍从当前目录决策
+        deps.enterNextDirectory(directoryId);
         await deps.navigateToSession(nextSession.id);
         deps.capture({
           ...context(),

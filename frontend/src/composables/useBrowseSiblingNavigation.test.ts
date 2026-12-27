@@ -1,0 +1,106 @@
+import { describe, expect, test, vi, beforeEach } from "vitest";
+import { effectScope, nextTick, ref } from "vue";
+import { flushPromises } from "@vue/test-utils";
+import useBrowseSiblingNavigation from "./useBrowseSiblingNavigation";
+import type { DirectoryConnection, DirectoryEdge } from "@/utils/directoryNavigation";
+import type { DirectoryFilters, DirectoryOrderBy, DirectoryFragment } from "@/graphql/generated";
+
+const mocks = vi.hoisted(() => ({
+  queryDirectoryConnection: vi.fn(),
+  queryDirectoryEdge: vi.fn(),
+}));
+
+vi.mock("@/utils/directoryNavigation", () => ({
+  queryDirectoryConnection: mocks.queryDirectoryConnection,
+  queryDirectoryEdge: mocks.queryDirectoryEdge,
+}));
+
+function makeDir(id: string): DirectoryFragment {
+  return {
+    __typename: "Directory",
+    id,
+    parentId: "parent",
+    relPath: `parent/${id}`,
+    root: false,
+    lastSession: null,
+    state: null,
+  };
+}
+
+function makeEdge(id: string, cursor: string): DirectoryEdge {
+  return { node: makeDir(id), cursor } as unknown as DirectoryEdge;
+}
+
+function makeConnection(edges: DirectoryEdge[], hasNextPage = false): DirectoryConnection {
+  return {
+    edges,
+    pageInfo: {
+      hasNextPage,
+      hasPreviousPage: false,
+      startCursor: edges[0]?.cursor ?? null,
+      endCursor: edges.at(-1)?.cursor ?? null,
+    },
+  } as unknown as DirectoryConnection;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.queryDirectoryEdge.mockResolvedValue(undefined);
+});
+
+describe("useBrowseSiblingNavigation", () => {
+  test("首个无游标请求完成前快速切换当前目录，新定位会重新发起首屏新导航", async () => {
+    const staleFirstPage = deferred<DirectoryConnection>();
+    const freshFirstPage = deferred<DirectoryConnection>();
+    mocks.queryDirectoryConnection
+      .mockImplementationOnce(() => staleFirstPage.promise)
+      .mockImplementationOnce(() => freshFirstPage.promise);
+
+    const parentId = ref<string | undefined>("parent");
+    const currentDirectoryId = ref("first");
+    const filterBy = ref<DirectoryFilters>({});
+    const orderBy = ref<DirectoryOrderBy>({
+      field: "PROGRESSIVE_LATEST_IMAGE_TIME" as DirectoryOrderBy["field"],
+      direction: "DESC" as DirectoryOrderBy["direction"],
+    });
+    const scope = effectScope();
+    const navigation = scope.run(() =>
+      useBrowseSiblingNavigation({ parentId, currentDirectoryId, filterBy, orderBy }),
+    );
+    if (!navigation) throw new Error("composable did not initialize");
+
+    expect(mocks.queryDirectoryConnection).toHaveBeenCalledTimes(1);
+    expect(mocks.queryDirectoryConnection.mock.calls[0][0]).not.toHaveProperty("after");
+
+    currentDirectoryId.value = "second";
+    await nextTick();
+    expect(mocks.queryDirectoryConnection).toHaveBeenCalledTimes(2);
+    expect(mocks.queryDirectoryConnection.mock.calls[1][0]).not.toHaveProperty("after");
+
+    staleFirstPage.resolve(makeConnection([makeEdge("first", "cursor-first")]));
+    await flushPromises();
+    expect(mocks.queryDirectoryEdge).not.toHaveBeenCalled();
+
+    freshFirstPage.resolve(makeConnection([makeEdge("second", "cursor-second")]));
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    expect(mocks.queryDirectoryEdge).toHaveBeenCalledWith(
+      expect.objectContaining({ before: "cursor-second", last: 1 }),
+    );
+    expect(mocks.queryDirectoryEdge).toHaveBeenCalledWith(
+      expect.objectContaining({ after: "cursor-second", first: 1 }),
+    );
+    expect(navigation.currentCursor.value).toBe("cursor-second");
+    scope.stop();
+  });
+});

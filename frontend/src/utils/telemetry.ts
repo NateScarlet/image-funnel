@@ -22,10 +22,6 @@ export type NavigationStep =
   | "decision-started"
   | "decision-resolved"
   | "decision-failed"
-  | "pagination-fetched"
-  | "pagination-stalled"
-  | "stats-refreshed"
-  | "stats-refresh-failed"
   | "session-created"
   | "session-create-failed"
   | "navigated-to-session"
@@ -33,19 +29,13 @@ export type NavigationStep =
   | ReportableStep;
 
 export type NavigationErrorClass = "cancelled" | "graphql" | "link" | "local";
-export type DecisionBranch = "immediate" | "paged" | "exhausted" | "not-started";
+export type DecisionBranch = "resolved" | "exhausted" | "no-context" | "not-started";
 
+/** 目录导航现场摘要：不透明边游标与筛选/排序定义摘要，由脱敏器统一替换为伪标识 */
 export interface NavigationCursorContext {
-  after?: string;
-  sortKey?: string;
-  query?: string;
-}
-
-export interface NavigationStatsEntry {
-  id: string;
-  isCompleted: boolean;
-  imageCount?: number;
-  subdirectoryCount?: number;
+  cursor?: string;
+  filter?: string;
+  orderBy?: string;
 }
 
 export interface NavigationStatsSnapshot {
@@ -66,21 +56,15 @@ export interface NavigationEvent {
   nextDirectoryId?: string;
   cursor?: NavigationCursorContext;
   statsSnapshot?: NavigationStatsSnapshot;
-  stats?: NavigationStatsEntry[];
   decisionBranch?: DecisionBranch;
   errorClass?: NavigationErrorClass;
   message?: string;
-  loadedCount?: number;
-  hasNextPage?: boolean;
 }
 
 export type CaptureNavigationEvent = (event: NavigationEvent) => void;
 
 /** 下游决策 composable 暴露给编排 composable 的现场快照，失败事件也要带上 */
-export type NavigationContextSnapshot = Pick<
-  NavigationEvent,
-  "cursor" | "stats" | "decisionBranch"
->;
+export type NavigationContextSnapshot = Pick<NavigationEvent, "cursor" | "decisionBranch">;
 
 /** 从当前会话组装会话级上下文；所有埋点出口共用一份，避免各 seam 拼出不同形状 */
 export function sessionNavigationContext(session: SessionFragment): Partial<NavigationEvent> {

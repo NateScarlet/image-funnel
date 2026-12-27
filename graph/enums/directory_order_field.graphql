@@ -1,0 +1,9 @@
+"""
+目录导航排序字段；NATURAL 不进入目录导航。
+"""
+enum DirectoryOrderField @goModel(model: "main/internal/shared.DirectoryOrderField") {
+  "不创建目录导航：NATURAL ASC 沿用现有目录名升序分页，NATURAL DESC 为其完全反向"
+  NATURAL
+  "渐进按最新图片时间排序：早期前缀可暂时不同，已冻结前缀稳定，未冻结后缀由后台继续排序"
+  PROGRESSIVE_LATEST_IMAGE_TIME
+}

@@ -67,14 +67,14 @@ function makeDeps(
   return {
     resolveNextDirectory: vi.fn(async () => undefined),
     createSession: vi.fn(async () => ({ id: "session-2" }) as SessionFragment),
+    enterNextDirectory: vi.fn(),
     navigateToSession: vi.fn(async () => undefined),
     navigateHome: vi.fn(async () => undefined),
     showLocalError: vi.fn(),
     capture: vi.fn<(event: NavigationEvent) => void>(),
     navigationContext: vi.fn(() => ({
-      cursor: { after: "cursor-1", sortKey: "sort-1", query: undefined },
-      stats: [{ id: "dir-2", isCompleted: false }],
-      decisionBranch: "paged" as const,
+      cursor: { cursor: "cursor-1", filter: "{}", orderBy: "PROGRESSIVE_LATEST_IMAGE_TIME ASC" },
+      decisionBranch: "resolved" as const,
     })),
     routeSnapshot: vi.fn(() => "/session/session-1"),
     verifyNavigation: vi.fn(async () => "switched" as const),
@@ -268,10 +268,35 @@ describe("useAutoNavigateAfterCommit 提交后切换编排", () => {
     await fireAndSettle(switchToNextDirectory);
     expect(deps.showLocalError).toHaveBeenCalledWith("无法创建下一个筛选会话");
     expect(deps.navigateToSession).not.toHaveBeenCalled();
+    // 创建失败不推进导航上下文，重试仍从当前目录决策
+    expect(deps.enterNextDirectory).not.toHaveBeenCalled();
 
     await fireAndSettle(switchToNextDirectory);
     expect(deps.resolveNextDirectory).toHaveBeenCalledTimes(2);
+    expect(deps.enterNextDirectory).toHaveBeenCalledTimes(1);
+    expect(deps.enterNextDirectory).toHaveBeenCalledWith("dir-2");
     expect(deps.navigateToSession).toHaveBeenCalledWith("session-2");
+  });
+
+  test("创建成功时先确认后继成为当前项再进入下一会话", async () => {
+    const order: string[] = [];
+    const deps = makeDeps({
+      resolveNextDirectory: vi.fn(async () => "dir-2"),
+      createSession: vi.fn(async () => {
+        order.push("create");
+        return { id: "session-2" } as SessionFragment;
+      }),
+      enterNextDirectory: vi.fn(() => order.push("enter")),
+      navigateToSession: vi.fn(async () => {
+        order.push("navigate");
+      }),
+    });
+    const { switchToNextDirectory } = useAutoNavigateAfterCommit(makeSession(), deps);
+
+    await fireAndSettle(switchToNextDirectory);
+
+    expect(order).toEqual(["create", "enter", "navigate"]);
+    expect(deps.showLocalError).not.toHaveBeenCalled();
   });
 });
 
@@ -354,9 +379,8 @@ describe("useAutoNavigateAfterCommit 导航链路埋点", () => {
         errorClass: "local",
         message: "目录分页未能推进：已取页但没有新增目录",
         statsSnapshot: expect.objectContaining({ isCompleted: true }),
-        cursor: { after: "cursor-1", sortKey: "sort-1", query: undefined },
-        stats: [{ id: "dir-2", isCompleted: false }],
-        decisionBranch: "paged",
+        cursor: { cursor: "cursor-1", filter: "{}", orderBy: "PROGRESSIVE_LATEST_IMAGE_TIME ASC" },
+        decisionBranch: "resolved",
       }),
     );
   });
@@ -376,8 +400,8 @@ describe("useAutoNavigateAfterCommit 导航链路埋点", () => {
       expect.objectContaining({
         step: "navigation-not-switched",
         errorClass: "local",
-        cursor: { after: "cursor-1", sortKey: "sort-1", query: undefined },
-        stats: [{ id: "dir-2", isCompleted: false }],
+        cursor: { cursor: "cursor-1", filter: "{}", orderBy: "PROGRESSIVE_LATEST_IMAGE_TIME ASC" },
+        decisionBranch: "resolved",
       }),
     );
   });

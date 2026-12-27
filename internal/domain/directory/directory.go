@@ -4,6 +4,7 @@ import (
 	"main/internal/domain/image"
 	"main/internal/domain/relpath"
 	"main/internal/scalar"
+	"strings"
 )
 
 type Stats struct {
@@ -73,4 +74,9 @@ func (d *Directory) IsRoot() bool {
 // RelPath 返回目录的根相对路径，构造时即保证其位于根目录内
 func (d *Directory) RelPath() relpath.Path {
 	return d.relPath
+}
+
+// IsHidden 判断目录名是否以点开头；隐藏目录不参与目录列表与导航候选。
+func (d *Directory) IsHidden() bool {
+	return strings.HasPrefix(d.relPath.Base(), ".")
 }

@@ -3,8 +3,8 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { markerAt } from "./scrubMarker";
 
 // #region 脱敏契约
-/** 游标字段编码排序键或用户搜索词，按业务规则脱敏（用户自由输入不适用标记约定） */
-const CURSOR_FIELDS = new Set(["after", "sortKey", "query"]);
+/** 导航现场字段：不透明游标、筛选定义（可能含搜索词）与排序摘要，统一替换为伪标识 */
+const CURSOR_FIELDS = new Set(["cursor", "filter", "orderBy"]);
 
 /** 服务端签名器定义的图片访问 URL 前缀 */
 const IMAGE_URL_PREFIX = "/image/";

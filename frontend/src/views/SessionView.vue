@@ -435,13 +435,13 @@ const captureNavigation: CaptureNavigationEvent = (event) =>
     ...event,
   });
 
-// 会话入口即生成导航游标：完成视图挂载时当前目录往往已被筛成完成态，
-// 不能再依赖挂载时的列表重新生成。
-const { nextDirectoryId, resolveNextDirectory, navigationContext } = useSessionNextDirectory(
-  () => sessionId.value,
-  () => session.value?.directory,
-  captureNavigation,
-);
+// 目录位置来自选中目录时保存的内存导航上下文；历史恢复、直接链接或刷新没有上下文时不猜测位置
+const { nextDirectoryId, resolveNextDirectory, commitNextDirectory, navigationContext } =
+  useSessionNextDirectory(
+    () => sessionId.value,
+    () => session.value?.directory,
+    captureNavigation,
+  );
 
 // 在最外层构建「提交后切换」用例的依赖：决策来自导航 composable，
 // 建会话读取本次决策出的目标目录，路由与本地提示在此处注入，
@@ -484,6 +484,7 @@ const { switchToNextDirectory } = useAutoNavigateAfterCommit(() => session.value
     // 建会话 composable 返回 null 表示未创建成功，统一为 undefined 交给深 module 提示并解锁
     return (await autoCreateSession()) ?? undefined;
   },
+  enterNextDirectory: commitNextDirectory,
   navigateToSession: (id) => router.push({ name: "session", params: { id } }),
   navigateHome: () => router.push("/"),
   showLocalError: (message) => showError(message),

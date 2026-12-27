@@ -13,10 +13,16 @@ type PathInput struct {
 	RelativeToCurrent string
 }
 
-// DirectoryFilters 目录查询过滤器
+// DirectoryFilters 目录查询过滤器；提供的字段按 AND 组合，省略字段不限制。
 type DirectoryFilters struct {
-	ID    []scalar.ID // 目录ID列表，空表示所有目录
-	Query string      // 按目录名模糊搜索（忽略大小写，包含即匹配）
+	ID           []scalar.ID               // 目录ID列表；nil 不限制，空切片不匹配任何目录
+	Query        string                    // 按目录名模糊搜索（忽略大小写，包含即匹配）
+	IsCompleted  *bool                     // 按目录自己的有效筛选配置判定是否已完成
+	HasChild     *bool                     // 目录是否含有子目录
+	ImageCount   *IntComparison            // 目录内受支持图片数量比较
+	UnratedCount *IntComparison            // 目录内未评级图片数量比较
+	Selection    *DirectorySelectionFilter // 创建筛选列表的命名可见资格
+	Browse       *DirectoryBrowseFilter    // 浏览列表的命名可见资格
 }
 
 // DirectoryDTO 目录数据传输对象

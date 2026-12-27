@@ -67,6 +67,8 @@ func (h *Handler) Directories(
 
 	filteredSeq := func(yield func(directoryPageItem, error) bool) {
 		dirFilter := h.filterBuilder.Build(filterBy)
+		viewFilter := h.filterBuilder.BuildViews(filterBy)
+		hasViewFilters := hasDirectoryViewFilters(filterBy)
 		for dir, scanErr := range h.repo.Find(ctx, parentDir.RelPath()) {
 			if scanErr != nil {
 				if !yield(directoryPageItem{}, scanErr) {
@@ -76,6 +78,18 @@ func (h *Handler) Directories(
 			}
 			if !dirFilter(dir) {
 				continue
+			}
+			if hasViewFilters {
+				view, inspectErr := inspectDirectory(ctx, h.repo, h.dirAnalyzer, dir)
+				if inspectErr != nil {
+					if !yield(directoryPageItem{}, inspectErr) {
+						return
+					}
+					continue
+				}
+				if !viewFilter(view) {
+					continue
+				}
 			}
 			cursor, cursorErr := directoryCursor(dir.RelPath())
 			if cursorErr != nil {

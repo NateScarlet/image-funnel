@@ -48,6 +48,8 @@ func (h *Handler) DirectoryChanged(ctx context.Context, filters shared.Directory
 
 	return func(yield func(*shared.DirectoryDTO, error) bool) {
 		var filter = h.filterBuilder.Build(filters)
+		viewFilter := h.filterBuilder.BuildViews(filters)
+		hasViewFilters := hasDirectoryViewFilters(filters)
 		for event, err := range throttledSeq {
 			if err != nil {
 				if !yield(nil, err) {
@@ -64,10 +66,23 @@ func (h *Handler) DirectoryChanged(ctx context.Context, filters shared.Directory
 				continue
 			}
 
-			if filter(dir) {
-				if !yield(h.dtoFactory.New(dir), nil) {
-					return
+			if !filter(dir) {
+				continue
+			}
+			if hasViewFilters {
+				view, inspectErr := inspectDirectory(ctx, h.repo, h.dirAnalyzer, dir)
+				if inspectErr != nil {
+					if !yield(nil, inspectErr) {
+						return
+					}
+					continue
 				}
+				if !viewFilter(view) {
+					continue
+				}
+			}
+			if !yield(h.dtoFactory.New(dir), nil) {
+				return
 			}
 		}
 	}

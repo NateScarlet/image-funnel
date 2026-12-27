@@ -1,36 +1,39 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { shallowMount } from "@vue/test-utils";
-import { ref, type Ref } from "vue";
+import { ref, toValue, type Ref } from "vue";
 import DirectorySelector from "./DirectorySelector.vue";
 import DirectoryItem from "./DirectoryItem.vue";
-import type { DirectoryFragment, DirectoryStatsFragment } from "@/graphql/generated";
-import { directoryCursorKey, type SessionDirectoryCursor } from "@/composables/useDirectoryCursor";
-import type { PositionedDirectory } from "@/composables/domain/useDirectoryBrowse";
-import { createDirectorySortKey } from "@/utils/directoryOrder";
+import type { DirectoryFragment, DirectoryOrderBy } from "@/graphql/generated";
+import type { LoadedDirectory } from "@/composables/domain/useDirectoryBrowse";
+import { clearDirectoryNavigationPositions, getDirectoryNavigationPosition } from "@/utils/directoryNavigation";
 
-// #region Mock Setup
 const mocks = vi.hoisted(() => ({
-  directories: undefined as unknown as Ref<PositionedDirectory[]>,
+  directories: undefined as unknown as Ref<LoadedDirectory[]>,
   hasNextPage: undefined as unknown as Ref<boolean>,
-  statsById: {} as Record<string, DirectoryStatsFragment | undefined>,
+  fetchMore: vi.fn(),
+  variables: undefined as unknown as () => unknown,
+  options: undefined as unknown as { loadingCount?: Ref<number> },
 }));
 
 vi.mock("@/composables/useDirectories", () => ({
-  default: () => ({
-    // 取值为惰性的：测试在 beforeEach 中重建数据
-    get directories() {
-      return mocks.directories;
-    },
-    currentDirectory: ref(undefined),
-    get hasNextPage() {
-      return mocks.hasNextPage;
-    },
-    fetchMore: vi.fn(),
-  }),
+  default: (variables: () => unknown, options: { loadingCount?: Ref<number> }) => {
+    mocks.variables = variables;
+    mocks.options = options;
+    return {
+      currentDirectory: ref(undefined),
+      get directories() {
+        return mocks.directories;
+      },
+      get hasNextPage() {
+        return mocks.hasNextPage;
+      },
+      fetchMore: mocks.fetchMore,
+    };
+  },
 }));
 
 vi.mock("@/composables/domain/useDirectoryBrowse", () => ({
-  useDirectoryStats: () => ({ getCachedStats: (id: string) => mocks.statsById[id] }),
+  useDirectoryStats: () => ({ getCachedStats: () => undefined }),
 }));
 
 vi.mock("@/composables/useDirectorySelectionFilters", async () => {
@@ -43,79 +46,38 @@ vi.mock("@/composables/useDirectorySelectionFilters", async () => {
 });
 
 vi.mock("@/composables/useInfiniteScroll", () => ({ default: vi.fn() }));
-
-// jsdom 无 IndexedDB：真实 client 模块加载期会恢复缓存报错，与本测试关注的列表顺序无关
 vi.mock("idb-keyval", () => ({
   get: vi.fn(async () => undefined),
   set: vi.fn(async () => undefined),
 }));
-// #endregion
 
-// #region 测试数据工厂
-function makeDir(id: string, relPath: string): DirectoryFragment {
+import {
+  minUnratedCount,
+  showCompletedDirectories,
+  showSmallUnrated,
+} from "@/composables/useDirectorySelectionFilters";
+
+const SELECTION_ORDER: DirectoryOrderBy = {
+  field: "PROGRESSIVE_LATEST_IMAGE_TIME",
+  direction: "ASC",
+} as DirectoryOrderBy;
+
+function makeDir(id: string): DirectoryFragment {
   return {
     __typename: "Directory",
     id,
     parentId: "parent-id",
-    relPath,
+    relPath: `p/${id}`,
     root: false,
     lastSession: null,
     state: null,
   };
 }
 
-function makeStats(modTime: string): DirectoryStatsFragment {
-  return {
-    __typename: "DirectoryStats",
-    imageCount: 2,
-    subdirectoryCount: 0,
-    latestImage: { modTime } as DirectoryStatsFragment["latestImage"],
-    // 未评级数量高于阈值，避免被「未评级图片较少」开关隐藏
-    ratingCounts: [{ __typename: "RatingCount", rating: 0, count: 2 }],
-  };
-}
-
-/** 页 1：[p3(03), p1(01)]，页 2：[p2(02), p0(00)]；页序与时间顺序交错 */
-function setInterleavedPages() {
-  const p3 = makeDir("p3", "p/p3");
-  const p1 = makeDir("p1", "p/p1");
-  const p2 = makeDir("p2", "p/p2");
-  const p0 = makeDir("p0", "p/p0");
-  mocks.directories = ref([
-    { dir: p3, pageAnchor: "page-1", pageAfter: null, serverCursor: "cursor-p3" },
-    { dir: p1, pageAnchor: "page-1", pageAfter: null, serverCursor: "cursor-p1" },
-    { dir: p2, pageAnchor: "page-2", pageAfter: "page-1-end", serverCursor: "cursor-p2" },
-    { dir: p0, pageAnchor: "page-2", pageAfter: "page-1-end", serverCursor: "cursor-p0" },
-  ]);
-  mocks.statsById = {
-    p3: makeStats("2024-01-03T00:00:00.000Z"),
-    p1: makeStats("2024-01-01T00:00:00.000Z"),
-    p2: makeStats("2024-01-02T00:00:00.000Z"),
-    p0: makeStats("2024-01-01T00:00:00.000Z"),
-  };
-}
-
-/** 单页内生成 count 个全部通过筛选的目录 */
-function setSinglePageDirectories(count: number) {
-  const dirs = Array.from({ length: count }, (_, index) => makeDir(`d${index}`, `p/d${index}`));
+function setDirectories(ids: string[]) {
   mocks.directories = ref(
-    dirs.map((dir) => ({
-      dir,
-      pageAnchor: "page-1",
-      pageAfter: null,
-      serverCursor: `cursor-${dir.id}`,
-    })),
+    ids.map((id) => ({ dir: makeDir(id), cursor: `cursor-${id}` })),
   );
-  mocks.statsById = Object.fromEntries(
-    dirs.map((dir) => [dir.id, makeStats("2024-01-01T00:00:00.000Z")]),
-  );
-}
-// #endregion
-
-/** 按存储键原样读出游标，模拟会话页通过 useStorage 的读取 */
-function readCursor(directoryId: string): SessionDirectoryCursor | undefined {
-  const raw = sessionStorage.getItem(directoryCursorKey(directoryId));
-  return raw ? (JSON.parse(raw) as SessionDirectoryCursor) : undefined;
 }
 
 function mountSelector() {
@@ -127,60 +89,108 @@ function mountSelector() {
   });
 }
 
-function itemDirectory(component: { props: () => unknown }): DirectoryFragment {
-  return (component.props() as { directory: DirectoryFragment }).directory;
-}
-
-/** 列表项的渲染顺序（跳过顶部的当前目录项） */
-function renderedRelPaths(wrapper: ReturnType<typeof mountSelector>) {
+function renderedIds(wrapper: ReturnType<typeof mountSelector>) {
   return wrapper
     .findAllComponents(DirectoryItem)
-    .filter((item) => itemDirectory(item).id !== "parent-id")
-    .map((item) => itemDirectory(item).relPath);
+    .map((item) => (item.props() as { directory: DirectoryFragment }).directory.id)
+    .filter((id) => id !== "parent-id");
 }
 
-// 每个用例前重建惰性 mock 数据
 beforeEach(() => {
-  sessionStorage.clear();
-  mocks.directories = ref([]);
+  vi.clearAllMocks();
+  clearDirectoryNavigationPositions();
+  showCompletedDirectories.value = false;
+  showSmallUnrated.value = false;
+  minUnratedCount.value = 1;
+  setDirectories([]);
   mocks.hasNextPage = ref(false);
-  mocks.statsById = {};
 });
 
-describe("DirectorySelector 列表顺序", () => {
-  test("页间保持服务端页顺序，页内按 oldest-first 排列", () => {
-    setInterleavedPages();
+describe("DirectorySelector 服务端目录导航查询", () => {
+  test("非搜索时显式传 selection 命名筛选与升序渐进排序", () => {
+    mountSelector();
 
-    const wrapper = mountSelector();
-
-    expect(renderedRelPaths(wrapper)).toEqual(["p/p1", "p/p3", "p/p0", "p/p2"]);
+    expect(toValue(mocks.variables())).toEqual({
+      id: "parent-id",
+      filterBy: {
+        selection: { showCompleted: false, showSmallUnrated: false, minUnratedCount: 1 },
+      },
+      orderBy: SELECTION_ORDER,
+    });
   });
 
-  test("选中目录时直接写入列表渲染所用的排序键", () => {
-    setInterleavedPages();
+  test("切换展示开关立即更新服务端筛选条件", () => {
+    mountSelector();
+    showCompletedDirectories.value = true;
+    showSmallUnrated.value = true;
+    minUnratedCount.value = 5;
+
+    expect(toValue(mocks.variables())).toMatchObject({
+      filterBy: {
+        selection: { showCompleted: true, showSmallUnrated: true, minUnratedCount: 5 },
+      },
+    });
+  });
+
+  test("搜索时忽略两个开关，仅传 trim 后的 query 且不传 selection", async () => {
+    setDirectories(["d0"]);
+    mocks.hasNextPage.value = true;
+    showCompletedDirectories.value = true;
+    showSmallUnrated.value = true;
+    const wrapper = mountSelector();
+
+    await wrapper.find('input[type="search"]').setValue("  report  ");
+
+    expect(toValue(mocks.variables())).toEqual({
+      id: "parent-id",
+      filterBy: { query: "report" },
+      orderBy: SELECTION_ORDER,
+    });
+  });
+});
+
+describe("DirectorySelector 列表渲染与进入上下文", () => {
+  test("严格按服务端边顺序渲染，不做本地排序或搜索过滤", () => {
+    setDirectories(["p3", "p1", "p2", "p0"]);
+    const wrapper = mountSelector();
+
+    expect(renderedIds(wrapper)).toEqual(["p3", "p1", "p2", "p0"]);
+  });
+
+  test("选中目录把该边游标与当前导航定义保存到内存，且不写 sessionStorage", () => {
+    setDirectories(["p1", "p2"]);
+    showCompletedDirectories.value = true;
     const wrapper = mountSelector();
     const item = wrapper
       .findAllComponents(DirectoryItem)
-      .find((component) => itemDirectory(component).id === "p2");
+      .find((component) => (component.props() as { directory: DirectoryFragment }).directory.id === "p2");
     if (!item) throw new Error("directory item not rendered");
 
     item.vm.$emit("update:modelValue", "p2");
 
-    const expectedSortKey = createDirectorySortKey(
-      {
-        id: "p2",
-        pageAnchor: "page-2",
-        serverCursor: "cursor-p2",
-        stats: makeStats("2024-01-02T00:00:00.000Z"),
-        isForcedShown: false,
+    expect(getDirectoryNavigationPosition("p2")).toEqual({
+      cursor: "cursor-p2",
+      definition: {
+        parentId: "parent-id",
+        filterBy: {
+          selection: { showCompleted: true, showSmallUnrated: false, minUnratedCount: 1 },
+        },
+        orderBy: SELECTION_ORDER,
       },
-      "oldest-first",
-    );
-    expect(readCursor("p2")).toEqual({
-      after: "page-1-end",
-      sortKey: expectedSortKey,
-      query: null,
     });
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["p2"]);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  test("隐藏后的空列表不再显示「全部隐藏」提示与隐藏计数，开关仍可用", async () => {
+    showCompletedDirectories.value = true;
+    const wrapper = mountSelector();
+    showCompletedDirectories.value = false;
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.text()).not.toContain("被当前筛选隐藏");
+    expect(wrapper.text()).not.toContain("显示已达标目录（");
+    expect(wrapper.findAllComponents({ name: "ToggleSwitch" })).toHaveLength(2);
   });
 });
 
@@ -190,21 +200,18 @@ describe("DirectorySelector 搜索框显示", () => {
   }
 
   test("条目很少但存在下一页时显示搜索框", () => {
-    setSinglePageDirectories(2);
+    setDirectories(["d0", "d1"]);
     mocks.hasNextPage.value = true;
-
     expect(searchInputExists()).toBe(true);
   });
 
   test("条目超过 5 个但没有下一页时显示搜索框", () => {
-    setSinglePageDirectories(6);
-
+    setDirectories(["d0", "d1", "d2", "d3", "d4", "d5"]);
     expect(searchInputExists()).toBe(true);
   });
 
   test("无搜索词、条目不超过 5 个且没有下一页时不显示搜索框", () => {
-    setSinglePageDirectories(2);
-
+    setDirectories(["d0", "d1"]);
     expect(searchInputExists()).toBe(false);
   });
 });

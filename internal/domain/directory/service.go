@@ -230,8 +230,7 @@ func (s *Service) SuggestDirectories(ctx context.Context, currentRelPath relpath
 			}
 
 			name := dir.RelPath().Base()
-			// 过滤隐藏目录
-			if strings.HasPrefix(name, ".") {
+			if dir.IsHidden() {
 				continue
 			}
 

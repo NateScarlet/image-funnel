@@ -51,16 +51,11 @@
               class="w-12 bg-primary-800 text-primary-100 border border-primary-600 rounded px-2 py-0.5 text-xs focus:outline-none focus:border-secondary-500 mx-1"
               @click.stop
             />
-            的目录（{{ largeUnratedCount }}）
+            的目录
           </span>
         </ToggleSwitch>
         <!-- 筛选未达标目录开关 -->
-        <template v-if="uncompletedCount">
-          <ToggleSwitch
-            v-model="showUncompletedDirectories"
-            :label="`显示未达标目录（${uncompletedCount}）`"
-          />
-        </template>
+        <ToggleSwitch v-model="showUncompletedDirectories" label="显示未达标目录" />
       </div>
     </div>
     <div ref="containerRef" class="max-h-[40vh] overflow-y-auto pr-1">
@@ -69,18 +64,13 @@
         class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 p-4"
       >
         <RouterLink
-          v-for="{ dir: subDir, isForcedShown } in processedSubdirectories"
+          v-for="{ dir: subDir } in processedSubdirectories"
           :key="subDir.id"
           :to="{
             path: '/browse',
             query: { dir: subDir.id },
           }"
-          class="p-4 bg-primary-800/40 hover:bg-primary-800/80 rounded-xl transition-all text-left group overflow-hidden block w-full hover:scale-105 hover:shadow-lg hover:shadow-black/20 no-underline text-primary-100 hover:text-white"
-          :class="[
-            isForcedShown
-              ? 'border-2 border-dashed border-yellow-600 hover:border-yellow-500'
-              : 'border border-primary-800 hover:border-secondary-500/50',
-          ]"
+          class="p-4 bg-primary-800/40 hover:bg-primary-800/80 border border-primary-800 hover:border-secondary-500/50 rounded-xl transition-all text-left group overflow-hidden block w-full hover:scale-105 hover:shadow-lg hover:shadow-black/20 no-underline text-primary-100 hover:text-white"
         >
           <DirectoryDisplay
             :directory="{ id: subDir.id }"
@@ -113,29 +103,6 @@
             />
           </svg>
           <span class="text-sm">正在加载子目录…</span>
-        </template>
-        <template v-else-if="hiddenSubdirectoryCount > 0">
-          <!-- 有子目录被客户端筛选隐藏时，提示数量并允许一键关闭对应筛选 -->
-          <svg class="w-8 h-8 text-primary-500" viewBox="0 0 24 24">
-            <path :d="mdiEyeOff" fill="currentColor" />
-          </svg>
-          <span class="text-sm">{{ hiddenSubdirectoryCount }} 个子目录被当前筛选隐藏</span>
-          <div class="flex flex-wrap justify-center gap-2">
-            <button
-              v-if="largeUnratedHiddenCount > 0"
-              class="px-3 h-8 bg-primary-800 hover:bg-primary-700 border border-primary-700 hover:border-secondary-500/50 rounded-lg text-xs text-primary-300 hover:text-white transition-colors cursor-pointer flex items-center select-none"
-              @click="showLargeUnrated = true"
-            >
-              显示未评级图片较多的目录（{{ largeUnratedHiddenCount }}）
-            </button>
-            <button
-              v-if="uncompletedHiddenCount > 0"
-              class="px-3 h-8 bg-primary-800 hover:bg-primary-700 border border-primary-700 hover:border-secondary-500/50 rounded-lg text-xs text-primary-300 hover:text-white transition-colors cursor-pointer flex items-center select-none"
-              @click="showUncompletedDirectories = true"
-            >
-              显示未达标目录（{{ uncompletedHiddenCount }}）
-            </button>
-          </div>
         </template>
         <template v-else>
           <svg class="w-8 h-8 text-primary-500" viewBox="0 0 24 24">
@@ -178,7 +145,7 @@
 
 <script setup lang="ts">
 import { computed, ref, useTemplateRef } from "vue";
-import { mdiFolder, mdiMagnify, mdiClose, mdiLoading, mdiEyeOff } from "@mdi/js";
+import { mdiFolder, mdiMagnify, mdiClose, mdiLoading } from "@mdi/js";
 import DirectoryDisplay from "./DirectoryDisplay.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import NumberInput from "./NumberInput.vue";
@@ -188,9 +155,7 @@ import useDirectories, {
   showUncompletedDirectories,
 } from "@/composables/useDirectories";
 import useInfiniteScroll from "@/composables/useInfiniteScroll";
-import { evaluateDirectoryCompletion } from "@/utils/directoryCompletion";
-import { evaluateDirectoryVisibility } from "@/utils/directoryVisibility";
-import { sortDirectoryOrder } from "@/utils/directoryOrder";
+import { buildBrowseDirectoryFilter, browseDirectoryOrder } from "@/utils/directoryNavigation";
 
 // #region 属性与事件定义
 const { directoryId, filterRating } = defineProps<{
@@ -214,79 +179,27 @@ const searchQuery = computed({
 
 const subdirectoryLoadingCount = ref(0);
 
-// 使用 useDirectories，共享子目录过滤状态，实现内部数据拉取与 Relay 分页
-const { largeUnratedCount, largeUnratedHiddenCount, directories, hasNextPage, fetchMore } =
-  useDirectories(
-    () => ({
-      id: directoryId,
-      filterBy: {
-        query: searchQuery.value || undefined,
-      },
+// 列表筛选与排序由服务端导航负责：搜索仍受展示开关约束，返回顺序即最终顺序
+const { directories, hasNextPage, fetchMore } = useDirectories(
+  () => ({
+    id: directoryId,
+    filterBy: buildBrowseDirectoryFilter({
+      query: searchQuery.value,
+      showUncompleted: showUncompletedDirectories.value,
+      showLargeUnrated: showLargeUnrated.value,
+      maxUnratedCount: maxUnratedCount.value,
     }),
-    {
-      loadingCount: subdirectoryLoadingCount,
-      maxUnratedCount: maxUnratedCount,
-      showLargeUnrated,
-    },
-  );
+    orderBy: browseDirectoryOrder,
+  }),
+  {
+    loadingCount: subdirectoryLoadingCount,
+  },
+);
 
 const loading = computed(() => subdirectoryLoadingCount.value > 0);
 
-const uncompletedCount = computed(() => {
-  return directories.value.filter(({ dir, stats }) => {
-    const completion = evaluateDirectoryCompletion(dir, stats);
-    return !completion.isCompleted;
-  }).length;
-});
-
-// 因「显示未达标目录」开关关闭而真正被隐藏的目录数（排除因含有子目录而强制显示的项）
-const uncompletedHiddenCount = computed(
-  () => subdirectoryFilterItems.value.filter((item) => item.isHiddenByUncompleted).length,
-);
-
-// 被客户端筛选隐藏的子目录总数（两个维度的隐藏集合互斥，可直接相加）
-const hiddenSubdirectoryCount = computed(
-  () => largeUnratedHiddenCount.value + uncompletedHiddenCount.value,
-);
-
-// 每个子目录相对当前客户端筛选的隐藏判定，供列表渲染与隐藏计数共同消费
-const subdirectoryFilterItems = computed(() => {
-  const limit = maxUnratedCount.value;
-  const showLarge = showLargeUnrated.value;
-  const showUncompleted = showUncompletedDirectories.value;
-
-  return directories.value.map(({ dir, stats, pageAnchor, serverCursor }) => {
-    const { isFilteredOut, isForcedShown, isHiddenByUncompleted } = evaluateDirectoryVisibility(
-      dir,
-      stats,
-      {
-        showUncompleted,
-        showLargeUnrated: showLarge,
-        unratedLimit: limit,
-      },
-    );
-
-    return {
-      id: dir.id,
-      dir,
-      stats,
-      isFilteredOut,
-      isForcedShown,
-      isHiddenByUncompleted,
-      pageAnchor,
-      serverCursor,
-    };
-  });
-});
-
-const processedSubdirectories = computed(() => {
-  const visibleItems = subdirectoryFilterItems.value.filter(
-    (item) => !item.isFilteredOut || item.isForcedShown,
-  );
-
-  // 与浏览视图共用同一套排序键：最新图片时间越晚越靠前
-  return sortDirectoryOrder(visibleItems, "newest-first");
-});
+/** 服务端返回即最终成员与顺序，不再做本地筛选或排序 */
+const processedSubdirectories = computed(() => directories.value);
 
 const containerRef = useTemplateRef<HTMLElement>("containerRef");
 

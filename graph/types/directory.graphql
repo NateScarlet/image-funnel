@@ -22,6 +22,8 @@ type Directory implements Node
   "子目录列表，支持筛选与分页"
   directoriesV2(
     filterBy: DirectoryFilters
+    "目录排序规则；省略等价于 NATURAL ASC，显式传入时 field 与 direction 必填"
+    orderBy: DirectoryOrderBy
     "正向分页时每页条目数"
     first: Int
     "正向分页时从该游标之后取页"
@@ -48,13 +50,83 @@ type Directory implements Node
 input DirectoryFilters
   @goModel(model: "main/internal/shared.DirectoryFilters") {
   """
-  目录ID列表，为null表示订阅所有目录，空数组表示不订阅任何目录
+  目录ID列表，为null表示不限制，空数组表示不匹配任何目录
   """
   id: [ID!]
   """
   按目录名模糊搜索（忽略大小写，包含即匹配）
   """
   query: String
+  """
+  目录是否已完成，按该目录自身有效筛选配置计算
+  """
+  isCompleted: Boolean
+  """
+  目录是否含有子目录
+  """
+  hasChild: Boolean
+  """
+  目录内受支持图片数量比较条件
+  """
+  imageCount: IntComparison
+  """
+  目录内未评级图片数量比较条件
+  """
+  unratedCount: IntComparison
+  """
+  创建筛选列表的命名可见资格：含子目录的目录始终保留，叶子按两个展示开关与未评级阈值过滤。
+  """
+  selection: DirectorySelectionFilter
+  """
+  浏览列表的命名可见资格：含子目录的目录始终保留，叶子按两个展示开关与未评级上限过滤。
+  """
+  browse: DirectoryBrowseFilter
+}
+
+"""
+创建筛选列表的命名可见资格开关与阈值。
+"""
+input DirectorySelectionFilter @goModel(model: "main/internal/shared.DirectorySelectionFilter") {
+  "是否显示已完成目录"
+  showCompleted: Boolean!
+  "是否显示未评级图片较少的叶子目录"
+  showSmallUnrated: Boolean!
+  "未评级图片数阈值；开关关闭时只隐藏叶子目录中未评级数小于该值的项"
+  minUnratedCount: Int!
+}
+
+"""
+浏览列表的命名可见资格开关与上限。
+"""
+input DirectoryBrowseFilter @goModel(model: "main/internal/shared.DirectoryBrowseFilter") {
+  "是否显示未完成目录"
+  showUncompleted: Boolean!
+  "是否显示未评级图片较多的叶子目录"
+  showLargeUnrated: Boolean!
+  "未评级图片数上限；开关关闭时只隐藏叶子目录中未评级数大于该值的项"
+  maxUnratedCount: Int!
+}
+
+"""
+整数字段的可选比较条件；省略的字段不限制，提供多个字段时按 AND 组合。
+"""
+input IntComparison @goModel(model: "main/internal/shared.IntComparison") {
+  "计数值等于该值"
+  eq: Int
+  "计数值大于或等于该值"
+  gte: Int
+  "计数值小于或等于该值"
+  lte: Int
+}
+
+"""
+目录排序规则；field 与 direction 均必填。
+"""
+input DirectoryOrderBy @goModel(model: "main/internal/shared.DirectoryOrderBy") {
+  "决定目录顺序的字段"
+  field: DirectoryOrderField!
+  "排序方向"
+  direction: OrderDirection!
 }
 
 type DirectoryConnection

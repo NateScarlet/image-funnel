@@ -14,16 +14,11 @@
               class="w-12 bg-primary-800 text-primary-100 border border-primary-600 rounded px-2 py-0.5 text-xs focus:outline-none focus:border-secondary-500 mx-1"
               @click.stop
             />
-            的目录（{{ smallUnratedCount }}）
+            的目录
           </span>
         </ToggleSwitch>
         <!-- 筛选已达标目录开关 -->
-        <template v-if="completedCount">
-          <ToggleSwitch
-            v-model="showCompletedDirectories"
-            :label="`显示已达标目录（${completedCount}）`"
-          />
-        </template>
+        <ToggleSwitch v-model="showCompletedDirectories" label="显示已达标目录" />
       </div>
     </div>
     <div class="bg-primary-700 rounded-lg p-4">
@@ -53,7 +48,7 @@
       />
 
       <!-- 当有搜索关键字、可选目录大于5个或还有下一页时显示搜索框，防止输入过程中因结果变少导致搜索框消失 -->
-      <div v-if="searchQuery || searchableItems.length > 5 || hasNextPage" class="mb-4">
+      <div v-if="searchQuery || items.length > 5 || hasNextPage" class="mb-4">
         <input
           v-model="searchQuery"
           name="search"
@@ -66,44 +61,27 @@
 
       <div v-if="items.length > 0" ref="containerRef" class="max-h-[60vh] overflow-y-auto pr-1">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <template v-for="item in visibleFilteredItems" :key="item.key">
+          <template v-for="item in visibleItems" :key="item.key">
             <DirectoryItem
               :model-value="selectedId"
               :directory="item.dir"
               :filter-rating="item.filterRating"
               :target-keep="item.targetKeep"
               :is-completed="item.isCompleted"
-              :filtered-out="item.filteredOut"
               @update:model-value="selectDirectory(item)"
             />
           </template>
         </div>
 
-        <!-- 全部条目被客户端筛选隐藏时的提示（搜索模式下筛选不生效，不提示） -->
+        <!-- 服务端已隐藏不符合筛选条件的目录，空结果仅提示无匹配项 -->
         <div
-          v-if="searchQuery.trim() === '' && displayedFilteredItems.length === 0 && !loading"
+          v-if="items.length === 0 && !loading"
           class="py-8 flex flex-col items-center justify-center text-primary-400 gap-2 select-none"
         >
           <svg class="w-8 h-8 text-primary-500" viewBox="0 0 24 24">
-            <path :d="mdiEyeOff" fill="currentColor" />
+            <path :d="mdiFolder" fill="currentColor" />
           </svg>
-          <span class="text-sm">{{ hiddenDirectoryCount }} 个子目录被当前筛选隐藏</span>
-          <div class="flex flex-wrap justify-center gap-2">
-            <button
-              v-if="completedHiddenCount > 0"
-              class="px-3 h-8 bg-primary-800 hover:bg-primary-600 border border-primary-600 rounded-lg text-xs text-primary-300 hover:text-white transition-colors cursor-pointer flex items-center select-none"
-              @click="showCompletedDirectories = true"
-            >
-              显示已达标目录（{{ completedHiddenCount }}）
-            </button>
-            <button
-              v-if="smallUnratedHiddenCount > 0"
-              class="px-3 h-8 bg-primary-800 hover:bg-primary-600 border border-primary-600 rounded-lg text-xs text-primary-300 hover:text-white transition-colors cursor-pointer flex items-center select-none"
-              @click="showSmallUnrated = true"
-            >
-              显示未评级图片较少的目录（{{ smallUnratedHiddenCount }}）
-            </button>
-          </div>
+          <span class="text-sm">{{ searchQuery.trim() ? "未找到匹配的子目录" : "无子目录" }}</span>
         </div>
 
         <!-- 加载更多分页控制 -->
@@ -163,7 +141,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch, useTemplateRef } from "vue";
-import { mdiEyeOff } from "@mdi/js";
+import { mdiFolder } from "@mdi/js";
 import DirectoryItem from "./DirectoryItem.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import NumberInput from "./NumberInput.vue";
@@ -173,12 +151,14 @@ import {
   showCompletedDirectories,
   showSmallUnrated,
 } from "@/composables/useDirectorySelectionFilters";
-import { sortDirectoryOrder } from "@/utils/directoryOrder";
-import { setDirectoryCursor } from "@/composables/useDirectoryCursor";
-import ExactSearchMatcher from "../utils/ExactSearchMatcher";
+import { evaluateDirectoryCompletion } from "@/utils/directoryCompletion";
+import {
+  buildSelectionDirectoryFilter,
+  rememberDirectoryNavigation,
+  selectionDirectoryOrder,
+} from "@/utils/directoryNavigation";
 import useDirectories from "../composables/useDirectories";
 import useInfiniteScroll from "../composables/useInfiniteScroll";
-import { evaluateDirectorySelectionVisibility } from "@/utils/directorySelection";
 import type { DirectoryFragment } from "@/graphql/generated";
 
 defineProps<{
@@ -205,13 +185,28 @@ const { getCachedStats } = useDirectoryStats();
 
 const backgroundLoadingCount = ref(0);
 
-// 使用 useDirectories，自治地实现内部数据拉取与 Relay 分页，在 variables 中传递 searchQuery 以在后端进行搜索过滤
+/** 列表筛选：搜索时忽略展示开关；非搜索时由服务端 selection 命名条件统一判定可见性 */
+const selectionFilter = computed(() =>
+  buildSelectionDirectoryFilter({
+    query: searchQuery.value,
+    showCompleted: showCompletedDirectories.value,
+    showSmallUnrated: showSmallUnrated.value,
+    minUnratedCount: minUnratedCount.value,
+  }),
+);
+
+/** 当前列表所属的导航定义：点击条目时随该边游标一起保存到内存导航上下文 */
+const navigationDefinition = computed(() => ({
+  parentId: selectedId.value || "",
+  filterBy: selectionFilter.value,
+  orderBy: selectionDirectoryOrder,
+}));
+
 const { currentDirectory, directories, hasNextPage, fetchMore } = useDirectories(
   () => ({
     id: selectedId.value || "",
-    filterBy: {
-      query: searchQuery.value || undefined,
-    },
+    filterBy: selectionFilter.value,
+    orderBy: selectionDirectoryOrder,
   }),
   {
     loadingCount: backgroundLoadingCount,
@@ -221,106 +216,44 @@ const { currentDirectory, directories, hasNextPage, fetchMore } = useDirectories
 const loading = computed(() => backgroundLoadingCount.value > 0);
 
 function toItem(dir: DirectoryFragment) {
+  // 仅用于展示完成角标、默认筛选项与目标保留数，不参与列表可见性或排序决策
   const stats = getCachedStats(dir.id);
-  const visibility = evaluateDirectorySelectionVisibility(dir, stats, {
-    showCompleted: showCompletedDirectories.value,
-    showSmallUnrated: showSmallUnrated.value,
-    minUnratedCount: minUnratedCount.value,
-  });
-  const { completion } = visibility;
+  const completion = evaluateDirectoryCompletion(dir, stats);
 
   return {
     id: dir.id,
     key: dir.id,
     dir,
-    stats,
     isCompleted: completion.isCompleted,
     filterRating: completion.filterRating,
     targetKeep: completion.targetKeep,
-    keepCount: completion.keepCount,
-    unratedCount: visibility.unratedCount,
-    isSmallUnrated: visibility.isSmallUnrated,
-    isForcedShown: visibility.isForcedShown,
-    passesFilter: visibility.passesFilter,
   };
 }
 
-/**
- * 列表顺序 = 页按服务端分页顺序拼接、页内 oldest-first。
- * 排序键以页锚点开头，因此一次全局排序即得到该顺序；自动切换使用同一顺序。
- * 所在页尚未加载的目录没有位置，不显示。
- */
+/** 列表严格按服务端导航返回的边顺序渲染，每条边携带自己的不透明游标 */
 const items = computed(() =>
-  sortDirectoryOrder(
-    directories.value.map(({ dir, pageAfter, pageAnchor, serverCursor }) => ({
-      ...toItem(dir),
-      pageAfter,
-      pageAnchor,
-      serverCursor,
-    })),
-    "oldest-first",
-  ),
+  directories.value.map(({ dir, cursor }) => ({
+    ...toItem(dir),
+    cursor,
+  })),
 );
 
 /**
  * 选中子目录并记录进入位置。必须先记录再切换 selectedId：
- * 切换后搜索词会按目录隔离重置，无法再取到本列表的搜索词。
+ * 切换后搜索词会按目录隔离重置，无法再取到本列表的导航定义。
  */
 function selectDirectory(item: (typeof items.value)[number]) {
-  rememberEntry(item);
-  selectedId.value = item.id;
-}
-
-/**
- * 记录进入位置：直接使用列表渲染该目录所用的排序键，与页锚点、当前搜索词一起写入游标。
- * 会话页只读取，不重新计算、不覆写。
- */
-function rememberEntry(item: (typeof items.value)[number]) {
-  setDirectoryCursor(item.id, {
-    after: item.pageAfter,
-    sortKey: item.sortKey,
-    query: searchQuery.value.trim() || null,
+  rememberDirectoryNavigation(item.dir.id, {
+    cursor: item.cursor,
+    definition: navigationDefinition.value,
   });
+  selectedId.value = item.dir.id;
 }
-
-/** 判定目录是否应该根据当前筛选设置显示 */
-const isVisible = (item: (typeof items.value)[number]) => item.passesFilter;
-
-const searchableItems = computed(() => {
-  return items.value.filter(isVisible);
-});
-
-const filteredItems = computed(() => {
-  const matcher = new ExactSearchMatcher(searchQuery.value);
-  return items.value.filter((item) => {
-    const name = item.dir.relPath.split(/[\\/]/).pop() ?? "";
-    return matcher.match(name);
-  });
-});
-
-const displayedFilteredItems = computed(() => {
-  // 判断当前是否处于有效搜索状态下
-  const isSearching = searchQuery.value.trim() !== "";
-  return filteredItems.value
-    .map((item) => ({
-      ...item,
-      // 计算每一项是否不满足当前的全局过滤筛选条件，或是不匹配本身过滤仅因为有子目录而显示
-      filteredOut: !isVisible(item) || item.isForcedShown,
-    }))
-    .filter((item) => {
-      // 搜索时忽略筛选条件（即显示所有匹配搜索的项目）
-      if (isSearching) {
-        return true;
-      }
-      // 非搜索时，隐藏真正需要隐藏的项目（!isVisible 成立且非有子目录强制显示项）
-      return isVisible(item) || item.isForcedShown;
-    });
-});
 
 const renderLimit = ref(40);
 
-const visibleFilteredItems = computed(() => {
-  return displayedFilteredItems.value.slice(0, renderLimit.value);
+const visibleItems = computed(() => {
+  return items.value.slice(0, renderLimit.value);
 });
 
 watch(
@@ -333,51 +266,13 @@ watch(
 const containerRef = useTemplateRef<HTMLElement>("containerRef");
 
 useInfiniteScroll(containerRef, async () => {
-  if (renderLimit.value < displayedFilteredItems.value.length) {
+  if (renderLimit.value < items.value.length) {
     renderLimit.value += 40;
   }
   if (hasNextPage.value && !loading.value) {
     await fetchMore();
   }
 });
-
-const completedCount = computed(() => {
-  return items.value.filter((item) => item.isCompleted).length;
-});
-
-const smallUnratedCount = computed(() => {
-  return items.value.filter((item) => item.isSmallUnrated).length;
-});
-
-// #region 客户端筛选隐藏计数
-// 每个条目相对当前两个筛选开关的真实隐藏判定，供总数与分维度计数共同消费；
-// 含有子目录的条目会被强制显示，不计入隐藏
-const hiddenStates = computed(() => {
-  return items.value.map((item) => {
-    const isShownByChildren = item.stats !== undefined && item.stats.subdirectoryCount > 0;
-    return {
-      key: item.key,
-      isCompletedHidden: !isShownByChildren && !showCompletedDirectories.value && item.isCompleted,
-      isSmallUnratedHidden: !isShownByChildren && !showSmallUnrated.value && item.isSmallUnrated,
-    };
-  });
-});
-
-// 因「显示已达标目录」开关关闭而真正被隐藏的目录数
-const completedHiddenCount = computed(
-  () => hiddenStates.value.filter((s) => s.isCompletedHidden).length,
-);
-
-// 因「显示未评级图片较少的目录」开关关闭而真正被隐藏的目录数
-const smallUnratedHiddenCount = computed(
-  () => hiddenStates.value.filter((s) => s.isSmallUnratedHidden).length,
-);
-
-// 被客户端筛选隐藏的子目录总数（去重并集，与列表实际隐藏数量一致）
-const hiddenDirectoryCount = computed(
-  () => hiddenStates.value.filter((s) => s.isCompletedHidden || s.isSmallUnratedHidden).length,
-);
-// #endregion
 
 function goToParent() {
   if (!currentDirectory.value || !currentDirectory.value.parentId) {

@@ -53,7 +53,7 @@ func newListingHandler(t *testing.T, names ...string) *Handler {
 	dirSvc, cleanup := directory.NewService(watcher, pub, testRootDir, repo, &mockRenamer{}, logger)
 	t.Cleanup(cleanup)
 
-	return NewHandler(logger, noopAnalyzer{}, NewDTOFactory(nil), directory.NewFilterBuilder(), repo, dirSvc, pub)
+	return NewHandler(logger, noopAnalyzer{}, NewDTOFactory(nil), directory.NewFilterBuilder(), repo, dirSvc, pub, emptyNavigationService{})
 }
 
 func listDirectories(t *testing.T, h *Handler, parentID string, pageSize int, filter shared.DirectoryFilters, after *string) *shared.DirectoryConnectionDTO {

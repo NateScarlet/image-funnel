@@ -2,6 +2,7 @@ package directory
 
 import (
 	"main/internal/domain/directory"
+	"main/internal/domain/directorynavigation"
 	"main/internal/pubsub"
 	"time"
 
@@ -17,6 +18,7 @@ type Handler struct {
 	dirSvc                     *directory.Service
 	fileChangedSub             pubsub.Topic[*directory.FileChangedEvent]
 	dirEntryDeletedBatchWindow time.Duration
+	navService                 directorynavigation.Service
 	logger                     *zap.Logger
 }
 
@@ -29,7 +31,11 @@ func NewHandler(
 	repo directory.Repository,
 	dirSvc *directory.Service,
 	fileChangedSub pubsub.Topic[*directory.FileChangedEvent],
+	navService directorynavigation.Service,
 ) *Handler {
+	if navService == nil {
+		panic("directory: navService is required")
+	}
 	return &Handler{
 		logger:         logger,
 		dirAnalyzer:    dirAnalyzer,
@@ -38,5 +44,6 @@ func NewHandler(
 		repo:           repo,
 		dirSvc:         dirSvc,
 		fileChangedSub: fileChangedSub,
+		navService:     navService,
 	}
 }

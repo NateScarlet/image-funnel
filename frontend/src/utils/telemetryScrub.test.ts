@@ -45,10 +45,13 @@ function sampleEvent(): ScrubbableEvent {
       imageId: IMAGE_ID,
       noteId: NOTE_ID,
       arbitraryServerField: `前缀 ${wrap("new/server/defined/path")} 后缀`,
-      cursor: { after: "e5b09f", sortKey: "page\x00dir", query: "风景" },
-      stats: [{ id: DIR_ID, isCompleted: false }],
+      cursor: {
+        cursor: "opaque-cursor",
+        filter: '{"query":"风景"}',
+        orderBy: "PROGRESSIVE_LATEST_IMAGE_TIME ASC",
+      },
       statsSnapshot: { totalCount: 2, isCompleted: false },
-      decisionBranch: "paged",
+      decisionBranch: "resolved",
       errorClass: "local",
       message: `打开 ${IMAGE_ID} 失败`,
     },
@@ -91,8 +94,8 @@ describe("发送前脱敏", () => {
       "parent/私密目录",
       "subdir/笔记",
       "new/server/defined/path",
-      "e5b09f",
-      "page\x00dir",
+      "opaque-cursor",
+      "PROGRESSIVE_LATEST_IMAGE_TIME ASC",
     ]) {
       expect(serialized).not.toContain(secret);
     }
@@ -112,7 +115,7 @@ describe("发送前脱敏", () => {
     expect(result.message).toContain("post-commit-navigation:error-classified");
     expect(result.request?.url).toContain("/session/abc?dir=");
     expect(result.extra?.statsSnapshot).toEqual({ totalCount: 2, isCompleted: false });
-    expect(result.extra?.decisionBranch).toBe("paged");
+    expect(result.extra?.decisionBranch).toBe("resolved");
     expect(result.extra?.errorClass).toBe("local");
     expect(result.tags).toEqual({ release: "v1.2.3", trace: "deadbeef" });
     expect(result.contexts).toEqual({
@@ -126,9 +129,11 @@ describe("发送前脱敏", () => {
     const result = scrubEvent(sampleEvent(), SALT);
     const cursor = result.extra?.cursor as Record<string, string>;
 
-    expect(cursor.after).toBe(scrubId("e5b09f", SALT, "cursor:"));
-    expect(cursor.sortKey).toBe(scrubId("page\x00dir", SALT, "cursor:"));
-    expect(cursor.query).toBe(scrubId("风景", SALT, "cursor:"));
+    expect(cursor.cursor).toBe(scrubId("opaque-cursor", SALT, "cursor:"));
+    expect(cursor.filter).toBe(scrubId('{"query":"风景"}', SALT, "cursor:"));
+    expect(cursor.orderBy).toBe(
+      scrubId("PROGRESSIVE_LATEST_IMAGE_TIME ASC", SALT, "cursor:"),
+    );
     expect(result.extra?.sessionId).toBe(SESSION_ID);
     expect(result.breadcrumbs?.[0]?.data?.sessionId).toBe(SESSION_ID);
   });

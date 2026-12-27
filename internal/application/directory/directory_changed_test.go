@@ -105,7 +105,7 @@ func TestDirectoryChanged_NoThrottle(t *testing.T) {
 	dtoFactory := NewDTOFactory(nil)
 	filterBuilder := directory.NewFilterBuilder()
 
-	handler := NewHandler(logger, nil, dtoFactory, filterBuilder, repo, dirSvc, pub)
+	handler := NewHandler(logger, nil, dtoFactory, filterBuilder, repo, dirSvc, pub, emptyNavigationService{})
 
 	results := handler.DirectoryChanged(ctx, shared.DirectoryFilters{}, DirectoryChangedWithThrottle(0))
 
@@ -149,7 +149,7 @@ func TestDirectoryChanged_WithThrottle(t *testing.T) {
 	dtoFactory := NewDTOFactory(nil)
 	filterBuilder := directory.NewFilterBuilder()
 
-	handler := NewHandler(logger, nil, dtoFactory, filterBuilder, repo, dirSvc, pub)
+	handler := NewHandler(logger, nil, dtoFactory, filterBuilder, repo, dirSvc, pub, emptyNavigationService{})
 
 	throttleTime := 40 * time.Millisecond
 	results := handler.DirectoryChanged(ctx, shared.DirectoryFilters{}, DirectoryChangedWithThrottle(throttleTime))
