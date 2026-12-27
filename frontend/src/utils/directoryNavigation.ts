@@ -28,7 +28,8 @@ export const browseDirectoryOrder: DirectoryOrderBy = {
 
 // #region 目录筛选构造
 export interface SelectionDirectoryFilterInput {
-  query: string;
+  /** 目录名搜索词；省略或空白表示不搜索 */
+  query?: string;
   showCompleted: boolean;
   showSmallUnrated: boolean;
   minUnratedCount: number;
@@ -39,7 +40,7 @@ export interface SelectionDirectoryFilterInput {
  * 搜索时忽略两个展示开关，仅按目录名查询；非搜索时把开关与阈值翻译为 selection 命名条件。
  */
 export function buildSelectionDirectoryFilter(input: SelectionDirectoryFilterInput): DirectoryFilters {
-  const queryText = input.query.trim();
+  const queryText = input.query?.trim();
   if (queryText) return { query: queryText };
 
   const selection: DirectorySelectionFilter = {
@@ -104,6 +105,26 @@ export async function queryDirectoryEdge(
   const connection = await queryDirectoryConnection(variables, options);
   return connection?.edges[0];
 }
+
+/** 目录导航分页每页请求的边数 */
+export const DIRECTORY_NAVIGATION_PAGE_SIZE = 100;
+
+/**
+ * 读取沿同一目录导航继续向后分页所需的游标。
+ * 没有下一页时返回 undefined；服务端声称还有下一页却缺少页尾游标、
+ * 返回空页或页尾游标没有推进时直接报错，避免重复请求同一页。
+ */
+export function readNextDirectoryPageAfter(
+  connection: DirectoryConnection | undefined,
+  previousAfter: string | undefined,
+): string | undefined {
+  if (!connection?.pageInfo.hasNextPage) return undefined;
+  const endCursor = connection.pageInfo.endCursor;
+  if (!endCursor) throw new Error("目录导航缺少继续分页所需的 endCursor");
+  if (endCursor === previousAfter) throw new Error("目录导航分页未推进：endCursor 未变化");
+  if (connection.edges.length === 0) throw new Error("目录导航分页未推进：返回空页");
+  return endCursor;
+}
 // #endregion
 
 // #region 内存导航上下文
@@ -162,6 +183,33 @@ export function forgetDirectoryNavigation(directoryId: string, cursor: string): 
   const current = positions.get(directoryId);
   if (current?.cursor === cursor) {
     positions.delete(directoryId);
+  }
+}
+
+/**
+ * 在指定导航定义中查找目录的边位置。
+ * 首次请求不带游标，由服务端创建一份导航；之后只沿同一导航的 endCursor 向后翻页。
+ * 导航中不存在该目录（被筛选条件隐藏）时返回 undefined。
+ */
+export async function findDirectoryNavigationPosition(
+  directoryId: string,
+  definition: DirectoryNavigationDefinition,
+): Promise<DirectoryNavigationPosition | undefined> {
+  let after: string | undefined;
+  for (;;) {
+    const connection = await queryDirectoryConnection({
+      id: definition.parentId,
+      filterBy: definition.filterBy,
+      orderBy: definition.orderBy,
+      first: DIRECTORY_NAVIGATION_PAGE_SIZE,
+      ...(after === undefined ? {} : { after }),
+    });
+    const edge = connection?.edges.find((candidate) => candidate.node.id === directoryId);
+    if (edge) {
+      return { cursor: edge.cursor, definition: cloneDefinition(definition) };
+    }
+    after = readNextDirectoryPageAfter(connection, after);
+    if (after === undefined) return undefined;
   }
 }
 

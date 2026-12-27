@@ -3,6 +3,7 @@ import { effectScope, nextTick, ref } from "vue";
 import { flushPromises } from "@vue/test-utils";
 import useBrowseSiblingNavigation from "./useBrowseSiblingNavigation";
 import type { DirectoryConnection, DirectoryEdge } from "@/utils/directoryNavigation";
+import type * as DirectoryNavigationModule from "@/utils/directoryNavigation";
 import type { DirectoryFilters, DirectoryOrderBy, DirectoryFragment } from "@/graphql/generated";
 
 const mocks = vi.hoisted(() => ({
@@ -10,10 +11,14 @@ const mocks = vi.hoisted(() => ({
   queryDirectoryEdge: vi.fn(),
 }));
 
-vi.mock("@/utils/directoryNavigation", () => ({
-  queryDirectoryConnection: mocks.queryDirectoryConnection,
-  queryDirectoryEdge: mocks.queryDirectoryEdge,
-}));
+vi.mock("@/utils/directoryNavigation", async (importOriginal) => {
+  const actual = await importOriginal<typeof DirectoryNavigationModule>();
+  return {
+    ...actual,
+    queryDirectoryConnection: mocks.queryDirectoryConnection,
+    queryDirectoryEdge: mocks.queryDirectoryEdge,
+  };
+});
 
 function makeDir(id: string): DirectoryFragment {
   return {

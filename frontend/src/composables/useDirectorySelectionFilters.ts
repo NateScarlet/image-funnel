@@ -1,4 +1,9 @@
 import useStorage from "./useStorage";
+import {
+  buildSelectionDirectoryFilter,
+  selectionDirectoryOrder,
+  type DirectoryNavigationDefinition,
+} from "@/utils/directoryNavigation";
 
 // #region 创建筛选会话列表的筛选开关
 // 首页 DirectorySelector 与筛选完成后的自动切换必须共用同一组开关，
@@ -21,3 +26,21 @@ export const { model: showSmallUnrated } = useStorage<boolean>(
   () => false,
 );
 // #endregion
+
+/**
+ * 当前选择筛选开关下的父目录导航定义（无搜索词）。
+ * 会话目录缺少内存位置时，用这份定义创建导航并在其中定位当前目录。
+ */
+export function currentSelectionNavigationDefinition(
+  parentId: string,
+): DirectoryNavigationDefinition {
+  return {
+    parentId,
+    filterBy: buildSelectionDirectoryFilter({
+      showCompleted: showCompletedDirectories.value,
+      showSmallUnrated: showSmallUnrated.value,
+      minUnratedCount: minUnratedCount.value,
+    }),
+    orderBy: { ...selectionDirectoryOrder },
+  };
+}

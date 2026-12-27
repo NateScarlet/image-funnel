@@ -1,14 +1,18 @@
-import { computed, ref, toValue, type MaybeRefOrGetter } from "vue";
+import { computed, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
 import type { SessionFragment } from "@/graphql/generated";
 import useAsyncTask from "./useAsyncTask";
+import { currentSelectionNavigationDefinition } from "./useDirectorySelectionFilters";
+import useNotification from "./useNotification";
 import {
   describeDirectoryNavigationDefinition,
+  findDirectoryNavigationPosition,
   forgetDirectoryNavigation,
   getDirectoryNavigationPosition,
   queryDirectoryEdge,
   rememberDirectoryNavigation,
   type DirectoryNavigationDefinition,
 } from "@/utils/directoryNavigation";
+import { DirectoryPageWaitCancelledError } from "@/utils/directoryPageWaitCancelled";
 import { classifyNavigationError } from "@/utils/telemetry";
 import type {
   CaptureNavigationEvent,
@@ -26,6 +30,12 @@ interface ResolvedNextDirectory {
   definition: DirectoryNavigationDefinition;
 }
 
+/** 缺失位置时的一次定位尝试：同一目录在定位完成前不重复创建导航 */
+interface PositionLookup {
+  key: string;
+  promise: Promise<void>;
+}
+
 /** 供预览对比的当前位置键；只用于判断结果是否属于当前预览，不解析游标内容 */
 function positionKeyOf(position: { cursor: string; definition: DirectoryNavigationDefinition } | undefined): string | undefined {
   if (!position) return undefined;
@@ -37,8 +47,9 @@ function positionKeyOf(position: { cursor: string; definition: DirectoryNavigati
  * 计算筛选完成后的「下一个目录」。
  *
  * 当前位置与导航定义来自用户从列表选中目录时保存在内存中的上下文：
- * 后继只在同一导航中查询 after + first:1，不读取或刷新目录统计、不在本地排序或补算。
- * 没有内存上下文（历史恢复、直接链接、刷新）时视为没有自动后继，不猜测位置。
+ * 会话首次进入（含直接链接、刷新、历史恢复）时若没有记录，会先在父目录的当前选择导航
+ * 中定位并记录该目录的游标；此后后继只在同一导航中查询 after + first:1，
+ * 不读取或刷新目录统计、不在本地排序或补算。
  */
 export default function useSessionNextDirectory(
   sessionId: MaybeRefOrGetter<string>,
@@ -50,6 +61,66 @@ export default function useSessionNextDirectory(
     currentId.value ? getDirectoryNavigationPosition(currentId.value) : undefined,
   );
   const positionKey = computed(() => positionKeyOf(position.value));
+
+  // #region 导航位置补齐
+  // 当前目录没有记录位置时，入场后立即在父目录的选择导航中定位并记录其边游标；
+  // 该导航随后被预览与后继决策复用，避免在完成时重新查询列表而换到另一份随机前缀的导航。
+  let positionLookup: PositionLookup | undefined;
+
+  /** 定位键：目录或父目录变化后必须重新定位 */
+  function directoryLocationKey(): string | undefined {
+    const directory = toValue(currentDirectory);
+    if (!directory?.id || !directory.parentId) return undefined;
+    return JSON.stringify([directory.id, directory.parentId]);
+  }
+
+  function ensureCurrentDirectoryPosition(): Promise<void> {
+    const directory = toValue(currentDirectory);
+    const key = directoryLocationKey();
+    if (!directory?.parentId || !key) return Promise.resolve();
+    if (positionLookup?.key === key) return positionLookup.promise;
+    // 已有位置时也记下已完成的定位结果：游标失效清理位置后，再次决策不会在同一目录上悄悄新开导航
+    if (getDirectoryNavigationPosition(directory.id)) {
+      positionLookup = { key, promise: Promise.resolve() };
+      return positionLookup.promise;
+    }
+
+    const lookup: PositionLookup = {
+      key,
+      promise: findDirectoryNavigationPosition(
+        directory.id,
+        currentSelectionNavigationDefinition(directory.parentId),
+      ).then((found) => {
+        // 定位期间目录可能已通过点选或后继推进获得更新的位置，不能再用旧导航覆盖
+        if (found && !getDirectoryNavigationPosition(directory.id)) {
+          rememberDirectoryNavigation(directory.id, found);
+        }
+      }),
+    };
+    // 定位失败时清掉失败记录，让完成决策可以重新尝试；拒绝仍由原 promise 交给调用方
+    void lookup.promise.then(undefined, () => {
+      if (positionLookup === lookup) positionLookup = undefined;
+    });
+    positionLookup = lookup;
+    return lookup.promise;
+  }
+
+  // 会话一出现就补齐位置，完成视图才能及时预览并决策同一导航中的下一个目录
+  const { showError } = useNotification();
+  watch(
+    directoryLocationKey,
+    () => {
+      void ensureCurrentDirectoryPosition().catch((error: unknown) => {
+        const errorClass = classifyNavigationError(error);
+        // GraphQL 与链路错误已由全局 ErrorLink 提示；其余错误必须在本地提示，不能静默失败
+        if (errorClass === "local") {
+          showError(error instanceof Error ? error.message : String(error));
+        }
+      });
+    },
+    { immediate: true },
+  );
+  // #endregion
 
   // #region 导航埋点
   let lastDecisionBranch: DecisionBranch = "not-started";
@@ -140,9 +211,7 @@ export default function useSessionNextDirectory(
    */
   async function resolveNextDirectory(): Promise<string | undefined> {
     const directoryId = currentId.value;
-    const current = position.value;
     const scope = toValue(sessionId);
-    const cursorSnapshot = cursorContext();
 
     navigationPreview.value = {
       sessionId: scope,
@@ -150,8 +219,16 @@ export default function useSessionNextDirectory(
     };
 
     lastDecisionBranch = "not-started";
+    let cursorSnapshot = cursorContext();
     trace({ step: "decision-started", cursor: cursorSnapshot });
     try {
+      await ensureCurrentDirectoryPosition();
+      // 定位可能包含多次顺序分页请求，期间目录或会话切换后旧决策必须作废
+      if (currentId.value !== directoryId) {
+        throw new DirectoryPageWaitCancelledError("目录导航决策已取消：当前目录已切换");
+      }
+      const current = getDirectoryNavigationPosition(directoryId);
+      cursorSnapshot = cursorContext();
       if (!current) {
         resolvedNextDirectory = undefined;
         lastDecisionBranch = "no-context";
@@ -196,11 +273,16 @@ export default function useSessionNextDirectory(
       return edge.node.id;
     } catch (error) {
       resolvedNextDirectory = undefined;
-      // 失效、非法或定义不匹配的游标：只清理本次使用的上下文，随后把错误交给上层与全局提示
-      if (current) forgetDirectoryNavigation(directoryId, current.cursor);
+      const errorClass = classifyNavigationError(error);
+      // 取消不是失败：保留当前目录的导航上下文，由上层静默结束
+      if (errorClass !== "cancelled") {
+        // 失效、非法或定义不匹配的游标：只清理本次使用的上下文，随后把错误交给上层与全局提示
+        const current = getDirectoryNavigationPosition(directoryId);
+        if (current) forgetDirectoryNavigation(directoryId, current.cursor);
+      }
       trace({
         step: "decision-failed",
-        errorClass: classifyNavigationError(error),
+        errorClass,
         message: error instanceof Error ? error.message : String(error),
         cursor: cursorSnapshot,
         decisionBranch: lastDecisionBranch,

@@ -3,14 +3,14 @@ import { isEqual } from "es-toolkit";
 import type { DirectoryFilters, DirectoryOrderBy } from "@/graphql/generated";
 import useAsyncTask from "@/composables/useAsyncTask";
 import {
+  DIRECTORY_NAVIGATION_PAGE_SIZE,
   queryDirectoryConnection,
   queryDirectoryEdge,
+  readNextDirectoryPageAfter,
   type DirectoryConnection,
   type DirectoryEdge,
   type DirectoryNavigationDefinition,
 } from "@/utils/directoryNavigation";
-
-const PAGE_SIZE = 100;
 
 /** 浏览页保留在组件内存中的同级目录导航状态 */
 interface BrowseNavigationState extends DirectoryNavigationDefinition {
@@ -127,7 +127,7 @@ export default function useBrowseSiblingNavigation(input: {
           id: targetDefinition.parentId,
           filterBy: targetDefinition.filterBy,
           orderBy: targetDefinition.orderBy,
-          first: PAGE_SIZE,
+          first: DIRECTORY_NAVIGATION_PAGE_SIZE,
         });
         if (signal.aborted) return;
         if (state.value !== current) return;
@@ -163,7 +163,7 @@ export default function useBrowseSiblingNavigation(input: {
           filterBy: targetDefinition.filterBy,
           orderBy: targetDefinition.orderBy,
           after: current.endCursor,
-          first: PAGE_SIZE,
+          first: DIRECTORY_NAVIGATION_PAGE_SIZE,
         });
       } catch (error) {
         if (!signal.aborted) clearState(current);
@@ -172,12 +172,15 @@ export default function useBrowseSiblingNavigation(input: {
       if (signal.aborted) return;
       if (state.value !== current) return;
       const previousEnd = current.endCursor;
-      applyConnection(current, page);
-      // 服务端声称还有下一页却没有给出新的边或推进 endCursor 时，不能无限重试
-      if (current.hasNextPage && ((page?.edges.length ?? 0) === 0 || current.endCursor === previousEnd)) {
+      let nextEnd: string | undefined;
+      try {
+        nextEnd = readNextDirectoryPageAfter(page, previousEnd);
+      } catch (error) {
         clearState(current);
-        throw new Error("目录导航分页未推进：返回空页或 endCursor 未变化");
+        throw error;
       }
+      applyConnection(current, page);
+      current.endCursor = nextEnd ?? null;
       current = {
         ...current,
         currentDirectoryId: targetId,

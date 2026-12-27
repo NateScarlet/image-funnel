@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
-import { effectScope, ref } from "vue";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { effectScope, ref, type EffectScope } from "vue";
 import { flushPromises } from "@vue/test-utils";
 import type { BrowseDirectoriesQueryVariables, DirectoryFragment, SessionFragment } from "@/graphql/generated";
 import type { DirectoryOrderBy } from "@/graphql/generated";
@@ -13,18 +13,25 @@ vi.mock("@/graphql/utils/query", () => ({ default: mocks.queryMock }));
 
 import useSessionNextDirectory from "./useSessionNextDirectory";
 import {
+  minUnratedCount,
+  showCompletedDirectories,
+  showSmallUnrated,
+} from "./useDirectorySelectionFilters";
+import {
   clearDirectoryNavigationPositions,
   getDirectoryNavigationPosition,
   rememberDirectoryNavigation,
   type DirectoryNavigationDefinition,
 } from "@/utils/directoryNavigation";
+import { isDirectoryPageWaitCancelled } from "@/utils/directoryPageWaitCancelled";
+import useNotification from "./useNotification";
 
 const SELECTION_ORDER = {
   field: "PROGRESSIVE_LATEST_IMAGE_TIME",
   direction: "ASC",
 } as DirectoryOrderBy;
 
-function makeDir(id: string, parentId = "parent-id"): DirectoryFragment {
+function makeDir(id: string, parentId: string | null = "parent-id"): DirectoryFragment {
   return {
     __typename: "Directory",
     id,
@@ -36,8 +43,11 @@ function makeDir(id: string, parentId = "parent-id"): DirectoryFragment {
   };
 }
 
-function makeSessionDirectory(id: string): SessionFragment["directory"] {
-  return makeDir(id) as unknown as SessionFragment["directory"];
+function makeSessionDirectory(
+  id: string,
+  parentId: string | null = "parent-id",
+): SessionFragment["directory"] {
+  return makeDir(id, parentId) as unknown as SessionFragment["directory"];
 }
 
 function makeEdge(id: string, cursor: string) {
@@ -82,9 +92,11 @@ function decisionCalls() {
   );
 }
 
-function setup(sessionId: string, directoryId: string) {
+const scopes: EffectScope[] = [];
+
+function setup(sessionId: string, directoryId: string, parentId: string | null = "parent-id") {
   const currentDirectory = ref<SessionFragment["directory"] | undefined>(
-    makeSessionDirectory(directoryId),
+    makeSessionDirectory(directoryId, parentId),
   );
   const events: NavigationEvent[] = [];
   const scope = effectScope();
@@ -92,21 +104,196 @@ function setup(sessionId: string, directoryId: string) {
   scope.run(() => {
     result = useSessionNextDirectory(() => sessionId, currentDirectory, (event) => events.push(event));
   });
+  scopes.push(scope);
   return { result, currentDirectory, events, scope };
 }
+
+afterEach(() => {
+  for (const scope of scopes.splice(0)) scope.stop();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
   clearDirectoryNavigationPositions();
+  useNotification().clear();
+  showCompletedDirectories.value = false;
+  showSmallUnrated.value = false;
+  minUnratedCount.value = 1;
   mocks.queryMock.mockResolvedValue(queryResult([]));
 });
 
 describe("useSessionNextDirectory 内存导航上下文", () => {
-  test("没有内存上下文时不查询、不猜测后继", async () => {
+  test("没有内存位置时在父目录选择导航中定位当前目录，后继沿用这份导航的游标", async () => {
+    mocks.queryMock.mockImplementation((_document, options) => {
+      const variables = (options as { variables: BrowseDirectoriesQueryVariables }).variables;
+      if (variables.first === 1) {
+        return Promise.resolve(queryResult([makeEdge("dir-d", "cursor-d")]));
+      }
+      return Promise.resolve(
+        queryResult([
+          makeEdge("dir-x", "cursor-x"),
+          makeEdge("dir-c", "cursor-c"),
+        ]),
+      );
+    });
     const { result } = setup("session-c", "dir-c");
     await flushPromises();
 
-    expect(result.nextDirectoryId.value).toBeUndefined();
+    expect(getDirectoryNavigationPosition("dir-c")).toEqual({
+      cursor: "cursor-c",
+      definition: {
+        parentId: "parent-id",
+        filterBy: SELECTION_FILTER,
+        orderBy: SELECTION_ORDER,
+      },
+    });
+
+    const locateOptions = mocks.queryMock.mock.calls[0]?.[1] as {
+      variables: BrowseDirectoriesQueryVariables;
+      context?: { suppressError?: boolean };
+    };
+    expect(locateOptions.variables).toEqual({
+      id: "parent-id",
+      filterBy: SELECTION_FILTER,
+      orderBy: SELECTION_ORDER,
+      first: 100,
+    });
+    expect(locateOptions.variables).not.toHaveProperty("after");
+    expect(locateOptions.variables).not.toHaveProperty("before");
+
+    expect(result.nextDirectoryId.value).toBe("dir-d");
+    await expect(result.resolveNextDirectory()).resolves.toBe("dir-d");
+    const decisionOptions = mocks.queryMock.mock.calls.at(-1)?.[1] as {
+      variables: BrowseDirectoriesQueryVariables;
+    };
+    expect(decisionOptions.variables).toMatchObject({ after: "cursor-c", first: 1 });
+  });
+
+  test("定位导航定义跟随当前选择筛选开关", async () => {
+    showCompletedDirectories.value = true;
+    showSmallUnrated.value = true;
+    minUnratedCount.value = 4;
+    setup("session-c", "dir-c");
+    await flushPromises();
+
+    const locateOptions = mocks.queryMock.mock.calls[0]?.[1] as {
+      variables: BrowseDirectoriesQueryVariables;
+    };
+    expect(locateOptions.variables.filterBy).toEqual({
+      selection: { showCompleted: true, showSmallUnrated: true, minUnratedCount: 4 },
+    });
+    expect(locateOptions.variables.orderBy).toEqual(SELECTION_ORDER);
+  });
+
+  test("定位期间目录已有位置时不覆盖", async () => {
+    let resolveLocate!: (value: ReturnType<typeof queryResult>) => void;
+    mocks.queryMock.mockImplementationOnce(
+      () =>
+        new Promise<ReturnType<typeof queryResult>>((resolve) => {
+          resolveLocate = resolve;
+        }),
+    );
+    setup("session-c", "dir-c");
+
+    // 定位查询尚未返回时，目录通过其他路径先得到了一份新位置
+    rememberDirectoryNavigation("dir-c", {
+      cursor: "newer-cursor",
+      definition: {
+        parentId: "parent-id",
+        filterBy: { query: "updated" },
+        orderBy: SELECTION_ORDER,
+      },
+    });
+    resolveLocate(queryResult([makeEdge("dir-c", "located-cursor")]));
+    await flushPromises();
+
+    expect(getDirectoryNavigationPosition("dir-c")?.cursor).toBe("newer-cursor");
+  });
+
+  test("当前目录被选择筛选隐藏、定位不到边游标时没有同一导航内的后继", async () => {
+    const { result } = setup("session-c", "dir-c");
+    await flushPromises();
+
+    expect(getDirectoryNavigationPosition("dir-c")).toBeUndefined();
+    await expect(result.resolveNextDirectory()).resolves.toBeUndefined();
+    expect(result.navigationContext()).toMatchObject({ decisionBranch: "no-context" });
+    expect(mocks.queryMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("等待定位期间当前目录已切换时取消本次决策，不清理旧目录刚记录的位置", async () => {
+    let resolveLocate!: (value: ReturnType<typeof queryResult>) => void;
+    mocks.queryMock.mockImplementationOnce(
+      () =>
+        new Promise<ReturnType<typeof queryResult>>((resolve) => {
+          resolveLocate = resolve;
+        }),
+    );
+    const { result, currentDirectory } = setup("session-c", "dir-c");
+    const decision = result.resolveNextDirectory().then(
+      () => {
+        throw new Error("应取消旧目录的后继决策");
+      },
+      (error: unknown) => error,
+    );
+    currentDirectory.value = makeSessionDirectory("dir-x");
+    resolveLocate(queryResult([makeEdge("dir-c", "cursor-c")]));
+    await flushPromises();
+
+    const error = await decision;
+    expect(isDirectoryPageWaitCancelled(error)).toBe(true);
+    expect(getDirectoryNavigationPosition("dir-c")?.cursor).toBe("cursor-c");
+    expect(getDirectoryNavigationPosition("dir-x")).toBeUndefined();
+  });
+
+  test("游标失效清理上下文后，再次决策不会悄悄重新定位换一份导航", async () => {
+    rememberDirectoryNavigation("dir-c", { cursor: "cursor-c", definition: DEFINITION });
+    const failure = new Error("cursor expired");
+    mocks.queryMock.mockImplementation((_document, options) => {
+      const variables = (options as { variables: BrowseDirectoriesQueryVariables }).variables;
+      return variables.after === "cursor-c"
+        ? Promise.reject(failure)
+        : Promise.resolve(queryResult([]));
+    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { result } = setup("session-c", "dir-c");
+      await flushPromises();
+      await expect(result.resolveNextDirectory()).rejects.toBe(failure);
+      expect(getDirectoryNavigationPosition("dir-c")).toBeUndefined();
+
+      mocks.queryMock.mockClear();
+      await expect(result.resolveNextDirectory()).resolves.toBeUndefined();
+      expect(mocks.queryMock).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  test("入场定位失败给出本地错误提示，完成决策时重新定位并用同一导航解析后继", async () => {
+    const failure = new Error("定位查询失败");
+    mocks.queryMock.mockRejectedValueOnce(failure);
+    const { result } = setup("session-c", "dir-c");
+    await flushPromises();
+    expect(getDirectoryNavigationPosition("dir-c")).toBeUndefined();
+    expect(useNotification().notifications.value).toContainEqual(
+      expect.objectContaining({ type: "error", message: "定位查询失败" }),
+    );
+
+    mocks.queryMock.mockImplementation((_document, options) => {
+      const variables = (options as { variables: BrowseDirectoriesQueryVariables }).variables;
+      if (variables.first === 1) {
+        return Promise.resolve(queryResult([makeEdge("dir-d", "cursor-d")]));
+      }
+      return Promise.resolve(queryResult([makeEdge("dir-c", "cursor-c")]));
+    });
+    await expect(result.resolveNextDirectory()).resolves.toBe("dir-d");
+    expect(getDirectoryNavigationPosition("dir-c")?.cursor).toBe("cursor-c");
+  });
+
+  test("根目录没有父目录导航可用时不发起定位查询，完成决策视为无后继", async () => {
+    const { result } = setup("session-root", "root-id", null);
+    await flushPromises();
+
     await expect(result.resolveNextDirectory()).resolves.toBeUndefined();
     expect(mocks.queryMock).not.toHaveBeenCalled();
     expect(result.navigationContext()).toMatchObject({ decisionBranch: "no-context" });
@@ -133,6 +320,8 @@ describe("useSessionNextDirectory 内存导航上下文", () => {
     });
     expect(options.variables).not.toHaveProperty("before");
     expect(options.variables).not.toHaveProperty("last");
+    // 已有导航位置时不再发起定位查询，只保留预览与决策两次后继查询
+    expect(mocks.queryMock).toHaveBeenCalledTimes(2);
   });
 
   test("解析后继不提前推进当前游标，确认提交成功后才把后继边设为新当前项", async () => {
