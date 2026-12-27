@@ -9,9 +9,6 @@ query BrowseImages($id: ID!, $filterBy: ImageFiltersInput, $first: Int, $after: 
             ...Image
           }
         }
-        nodes {
-          ...Image
-        }
         pageInfo {
           hasNextPage
           hasPreviousPage

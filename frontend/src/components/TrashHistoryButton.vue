@@ -142,7 +142,7 @@ import { formatSize } from "@/utils/formatSize";
 import basename from "@/utils/basename";
 import type { TrashHistoryQuery } from "@/graphql/generated";
 
-type TrashHistoryItem = TrashHistoryQuery["trashHistory"]["nodes"][number];
+type TrashHistoryItem = TrashHistoryQuery["trashHistory"]["edges"][number]["node"];
 
 const { model: trashMinAge, flush: saveMinAge } = useStorage<string>(
   localStorage,

@@ -29,7 +29,6 @@ vi.mock("@/graphql/client", async () => {
                 id: "dir-1",
                 notes: {
                   __typename: "NoteConnection",
-                  nodes: notes,
                   edges: notes.map((note) => ({
                     __typename: "NoteEdge",
                     cursor: "cursor",

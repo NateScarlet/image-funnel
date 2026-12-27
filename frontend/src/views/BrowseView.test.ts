@@ -99,7 +99,6 @@ function makeConnection(edges: ReturnType<typeof makeEdge>[], endCursor: string 
   return {
     __typename: "DirectoryConnection" as const,
     edges,
-    nodes: edges.map((edge) => edge.node),
     pageInfo: {
       __typename: "PageInfo" as const,
       hasNextPage,

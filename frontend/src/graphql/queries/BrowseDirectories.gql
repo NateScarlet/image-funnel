@@ -25,9 +25,6 @@ query BrowseDirectories(
             ...Directory
           }
         }
-        nodes {
-          ...Directory
-        }
         pageInfo {
           hasNextPage
           hasPreviousPage

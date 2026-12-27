@@ -5,7 +5,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import TrashHistoryButton from "./TrashHistoryButton.vue";
 import type { TrashHistoryQuery } from "@/graphql/generated";
 
-type TrashHistoryItem = TrashHistoryQuery["trashHistory"]["nodes"][number];
+type TrashHistoryItem = TrashHistoryQuery["trashHistory"]["edges"][number]["node"];
 
 const mockNodes = ref<TrashHistoryItem[]>([]);
 const mockPageInfo = ref({

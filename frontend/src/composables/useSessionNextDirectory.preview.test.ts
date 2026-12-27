@@ -51,7 +51,6 @@ function resultWith(edges: ReturnType<typeof makeEdge>[]) {
         directoriesV2: {
           __typename: "DirectoryConnection",
           edges,
-          nodes: edges.map((edge) => edge.node),
           pageInfo: {
             __typename: "PageInfo",
             hasNextPage: false,

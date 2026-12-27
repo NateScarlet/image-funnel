@@ -9,9 +9,6 @@ query BrowseNotes($id: ID!, $filterBy: NoteFiltersInput, $first: Int, $after: St
             ...Note
           }
         }
-        nodes {
-          ...Note
-        }
         pageInfo {
           hasNextPage
           hasPreviousPage
