@@ -21,7 +21,7 @@ type DirectoryFilters struct {
 	HasChild     *bool                     // 目录是否含有子目录
 	ImageCount   *IntComparison            // 目录内受支持图片数量比较
 	UnratedCount *IntComparison            // 目录内未评级图片数量比较
-	Selection    *DirectorySelectionFilter // 创建筛选列表的命名可见资格
+	Selection    *DirectorySelectionFilter // 创建筛选列表主导航的命名可见资格（含子目录的目录与叶子目录统一判定）
 	Browse       *DirectoryBrowseFilter    // 浏览列表的命名可见资格
 }
 

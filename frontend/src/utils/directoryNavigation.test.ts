@@ -4,12 +4,9 @@ import {
   browseDirectoryOrder,
   buildBrowseDirectoryFilter,
   buildSelectionDirectoryFilter,
-  clearDirectoryNavigationPositions,
+  createDirectoryNavigationStore,
   describeDirectoryNavigationDefinition,
-  forgetDirectoryNavigation,
   findDirectoryNavigationPosition,
-  getDirectoryNavigationPosition,
-  rememberDirectoryNavigation,
   selectionDirectoryOrder,
 } from "./directoryNavigation";
 
@@ -18,7 +15,6 @@ vi.mock("@/graphql/utils/query", () => ({ default: mocks.queryMock }));
 
 beforeEach(() => {
   vi.clearAllMocks();
-  clearDirectoryNavigationPositions();
 });
 
 describe("目录导航定义", () => {
@@ -69,26 +65,45 @@ describe("目录导航定义", () => {
   });
 
   test("内存位置被复制保存，清理只移除仍使用该游标的记录", () => {
+    const store = createDirectoryNavigationStore();
     const selection = { showCompleted: false, showSmallUnrated: true, minUnratedCount: 1 };
     const definition = {
       parentId: "parent",
       filterBy: { selection },
       orderBy: { ...selectionDirectoryOrder },
     };
-    rememberDirectoryNavigation("dir-a", { cursor: "cursor-1", definition });
+    store.remember("dir-a", { cursor: "cursor-1", definition });
     selection.minUnratedCount = 99;
-    expect(getDirectoryNavigationPosition("dir-a")).toEqual({
+    expect(store.get("dir-a")).toEqual({
       cursor: "cursor-1",
       definition: {
         parentId: "parent",
-        filterBy: { selection: { showCompleted: false, showSmallUnrated: true, minUnratedCount: 1 } },
+        filterBy: {
+          selection: { showCompleted: false, showSmallUnrated: true, minUnratedCount: 1 },
+        },
         orderBy: selectionDirectoryOrder,
       },
     });
-    forgetDirectoryNavigation("dir-a", "other-cursor");
-    expect(getDirectoryNavigationPosition("dir-a")).toBeDefined();
-    forgetDirectoryNavigation("dir-a", "cursor-1");
-    expect(getDirectoryNavigationPosition("dir-a")).toBeUndefined();
+    store.forget("dir-a", "other-cursor");
+    expect(store.get("dir-a")).toBeDefined();
+    store.forget("dir-a", "cursor-1");
+    expect(store.get("dir-a")).toBeUndefined();
+  });
+
+  test("每个存储实例独立保存位置，不共享进程级状态", () => {
+    const first = createDirectoryNavigationStore();
+    const second = createDirectoryNavigationStore();
+    first.remember("dir-a", {
+      cursor: "cursor-1",
+      definition: {
+        parentId: "parent",
+        filterBy: { query: "x" },
+        orderBy: selectionDirectoryOrder,
+      },
+    });
+
+    expect(first.get("dir-a")?.cursor).toBe("cursor-1");
+    expect(second.get("dir-a")).toBeUndefined();
   });
 
   test("遥测摘要只记录导航定义，不暴露节点内部结构", () => {
@@ -248,9 +263,7 @@ describe("在目录导航中定位目录位置", () => {
           endCursor: "cursor-a",
         }),
       )
-      .mockResolvedValueOnce(
-        navigationPage([], { hasNextPage: true, endCursor: "cursor-b" }),
-      );
+      .mockResolvedValueOnce(navigationPage([], { hasNextPage: true, endCursor: "cursor-b" }));
 
     await expect(findDirectoryNavigationPosition("dir-c", DEFINITION)).rejects.toThrow(
       "目录导航分页未推进：返回空页",

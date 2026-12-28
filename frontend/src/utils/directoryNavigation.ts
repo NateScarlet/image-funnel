@@ -1,4 +1,5 @@
 import { shallowReactive } from "vue";
+import { CombinedGraphQLErrors } from "@apollo/client/errors";
 import {
   BrowseDirectoriesDocument,
   DirectoryOrderField,
@@ -39,7 +40,9 @@ export interface SelectionDirectoryFilterInput {
  * 创建筛选会话列表的目录筛选条件。
  * 搜索时忽略两个展示开关，仅按目录名查询；非搜索时把开关与阈值翻译为 selection 命名条件。
  */
-export function buildSelectionDirectoryFilter(input: SelectionDirectoryFilterInput): DirectoryFilters {
+export function buildSelectionDirectoryFilter(
+  input: SelectionDirectoryFilterInput,
+): DirectoryFilters {
   const queryText = input.query?.trim();
   if (queryText) return { query: queryText };
 
@@ -106,6 +109,17 @@ export async function queryDirectoryEdge(
   return connection?.edges[0];
 }
 
+const DIRECTORY_NAVIGATION_CURSOR_ERROR_PREFIX = "DIRECTORY_NAVIGATION_CURSOR_";
+
+/** 服务端声明当前导航游标失效、非法或属于其他导航时返回 true */
+export function isDirectoryNavigationCursorError(error: unknown): boolean {
+  if (!CombinedGraphQLErrors.is(error)) return false;
+  return error.errors.some(({ extensions }) => {
+    const code = extensions?.code;
+    return typeof code === "string" && code.startsWith(DIRECTORY_NAVIGATION_CURSOR_ERROR_PREFIX);
+  });
+}
+
 /** 目录导航分页每页请求的边数 */
 export const DIRECTORY_NAVIGATION_PAGE_SIZE = 100;
 
@@ -157,33 +171,36 @@ function cloneDefinition(definition: DirectoryNavigationDefinition): DirectoryNa
   };
 }
 
-/** 仅保存在页面内存的目录导航位置，按目录 ID 索引；刷新页面即全部失效 */
-const positions = shallowReactive(new Map<string, DirectoryNavigationPosition>());
-
-/** 记录在某个目录导航中选中的目录位置 */
-export function rememberDirectoryNavigation(
-  directoryId: string,
-  position: DirectoryNavigationPosition,
-): void {
-  positions.set(directoryId, {
-    cursor: position.cursor,
-    definition: cloneDefinition(position.definition),
-  });
+/** 仅保存在页面内存的目录导航位置存储，按目录 ID 索引；由最外层创建并注入 */
+export interface DirectoryNavigationStore {
+  /** 记录在某个目录导航中选中的目录位置 */
+  remember(directoryId: string, position: DirectoryNavigationPosition): void;
+  /** 读取目录当前的内存导航位置；没有记录时返回 undefined */
+  get(directoryId: string): DirectoryNavigationPosition | undefined;
+  /** 仅当记录仍使用指定游标时清理，避免错误清理已经重新选择的新上下文 */
+  forget(directoryId: string, cursor: string): void;
 }
 
-/** 读取目录当前的内存导航位置；没有记录时返回 undefined */
-export function getDirectoryNavigationPosition(
-  directoryId: string,
-): DirectoryNavigationPosition | undefined {
-  return positions.get(directoryId);
-}
-
-/** 仅当记录仍使用指定游标时清理，避免错误清理已经重新选择的新上下文 */
-export function forgetDirectoryNavigation(directoryId: string, cursor: string): void {
-  const current = positions.get(directoryId);
-  if (current?.cursor === cursor) {
-    positions.delete(directoryId);
-  }
+/** 创建独立的内存导航位置存储；每个应用实例或测试各自持有一份 */
+export function createDirectoryNavigationStore(): DirectoryNavigationStore {
+  const positions = shallowReactive(new Map<string, DirectoryNavigationPosition>());
+  return {
+    remember(directoryId, position) {
+      positions.set(directoryId, {
+        cursor: position.cursor,
+        definition: cloneDefinition(position.definition),
+      });
+    },
+    get(directoryId) {
+      return positions.get(directoryId);
+    },
+    forget(directoryId, cursor) {
+      const current = positions.get(directoryId);
+      if (current?.cursor === cursor) {
+        positions.delete(directoryId);
+      }
+    },
+  };
 }
 
 /**
@@ -211,11 +228,6 @@ export async function findDirectoryNavigationPosition(
     after = readNextDirectoryPageAfter(connection, after);
     if (after === undefined) return undefined;
   }
-}
-
-/** 清空全部目录导航位置（测试隔离与内存重置用） */
-export function clearDirectoryNavigationPositions(): void {
-  positions.clear();
 }
 
 /** 把导航定义整理为遥测可记录的摘要 */

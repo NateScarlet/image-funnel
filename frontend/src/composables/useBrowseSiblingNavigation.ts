@@ -1,7 +1,8 @@
-import { computed, shallowRef, toValue, type MaybeRefOrGetter, type Ref } from "vue";
+import { computed, shallowRef, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
 import { isEqual } from "es-toolkit";
 import type { DirectoryFilters, DirectoryOrderBy } from "@/graphql/generated";
 import useAsyncTask from "@/composables/useAsyncTask";
+import { classifyNavigationError } from "@/utils/telemetry";
 import {
   DIRECTORY_NAVIGATION_PAGE_SIZE,
   queryDirectoryConnection,
@@ -37,7 +38,10 @@ interface NeighborEdges {
 /** 缺省相邻目录结果；不使用 undefined 表示尚未确认 */
 const EMPTY_NEIGHBORS: NeighborEdges = { cursor: "" };
 
-function applyConnection(target: BrowseNavigationState, connection: DirectoryConnection | undefined): void {
+function applyConnection(
+  target: BrowseNavigationState,
+  connection: DirectoryConnection | undefined,
+): void {
   if (!connection) {
     target.endCursor = null;
     target.hasNextPage = false;
@@ -74,6 +78,8 @@ export default function useBrowseSiblingNavigation(input: {
   filterBy: MaybeRefOrGetter<DirectoryFilters>;
   orderBy: MaybeRefOrGetter<DirectoryOrderBy>;
   loadingCount?: Ref<number>;
+  /** 展示未被全局错误链覆盖的本地失败 */
+  showError: (message: string) => void;
 }) {
   const definition = computed<DirectoryNavigationDefinition | undefined>(() => {
     const parentId = toValue(input.parentId);
@@ -92,7 +98,6 @@ export default function useBrowseSiblingNavigation(input: {
 
   const state = shallowRef<BrowseNavigationState>();
   const neighbors = shallowRef<NeighborEdges>();
-
 
   /** 清空失效导航状态；不会清理已经切换到其他导航的状态 */
   function clearState(target?: BrowseNavigationState): void {
@@ -190,7 +195,14 @@ export default function useBrowseSiblingNavigation(input: {
     }
   }
 
-  useAsyncTask({
+  function reportLocalTaskError(error: unknown): void {
+    // GraphQL 与链路错误已由全局 ErrorLink 提示；本地错误必须让用户看见，不能只留日志
+    if (classifyNavigationError(error) === "local") {
+      input.showError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  const locationTask = useAsyncTask({
     args: () => {
       const key = definitionKey.value;
       const targetId = toValue(input.currentDirectoryId);
@@ -199,9 +211,16 @@ export default function useBrowseSiblingNavigation(input: {
     task: (_key, _targetId, ctx) => locateCurrentDirectory(ctx.signal()),
     loadingCount: input.loadingCount,
   });
+  watch(
+    locationTask.error,
+    (error) => {
+      if (error !== undefined) reportLocalTaskError(error);
+    },
+    { flush: "sync" },
+  );
 
   // 当前目录边的相邻项查询：上一项用 before+last:1，下一项用 after+first:1
-  useAsyncTask({
+  const neighborTask = useAsyncTask({
     loadingCount: input.loadingCount,
     args: () => {
       const current = state.value;
@@ -252,6 +271,13 @@ export default function useBrowseSiblingNavigation(input: {
       }
     },
   });
+  watch(
+    neighborTask.error,
+    (error) => {
+      if (error !== undefined) reportLocalTaskError(error);
+    },
+    { flush: "sync" },
+  );
 
   const matchedNeighbors = computed(() => {
     const current = state.value;

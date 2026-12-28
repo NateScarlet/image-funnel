@@ -26,6 +26,9 @@ import { useOpenDir } from "./composables/useOpenDir";
 import { useHotkeys } from "./composables/useHotkeys";
 import useModalDialog from "./composables/useModalDialog";
 import DeviceManager from "./components/DeviceManager.vue";
+import { provideDirectoryNavigationStore } from "./composables/useDirectoryNavigationStore";
+
+provideDirectoryNavigationStore();
 
 const rendererEl = useFullscreenRendererElement();
 const { showOpenDirHelp } = useOpenDir();

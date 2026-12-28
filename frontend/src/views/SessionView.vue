@@ -335,6 +335,7 @@ import {
 } from "../composables/useAutoNavigateAfterCommit";
 import useMarkImage from "@/composables/useMarkImage";
 import useNotification from "@/composables/useNotification";
+import { useDirectoryNavigationStore } from "@/composables/useDirectoryNavigationStore";
 import useNotificationCenter from "@/composables/domain/useNotificationCenter";
 import useDisplayedImage, { type ImageLoadedEvent } from "@/composables/useDisplayedImage";
 import useImagePhaseDurations from "@/composables/useImagePhaseDurations";
@@ -426,6 +427,7 @@ const swipeDirection = computed((): "UP" | "DOWN" | "LEFT" | "RIGHT" | null => {
 });
 
 const { session } = useSession(sessionId, { loadingCount });
+const directoryNavigation = useDirectoryNavigationStore();
 
 // 导航埋点的组合根：注入同一个出口给决策与编排 composable，
 // 并补齐它们掌握不到的会话级上下文（决策 composable 已自带游标与目录统计）
@@ -441,6 +443,7 @@ const { nextDirectoryId, resolveNextDirectory, commitNextDirectory, navigationCo
     () => sessionId.value,
     () => session.value?.directory,
     captureNavigation,
+    directoryNavigation,
   );
 
 // 在最外层构建「提交后切换」用例的依赖：决策来自导航 composable，

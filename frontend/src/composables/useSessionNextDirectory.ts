@@ -6,11 +6,10 @@ import useNotification from "./useNotification";
 import {
   describeDirectoryNavigationDefinition,
   findDirectoryNavigationPosition,
-  forgetDirectoryNavigation,
-  getDirectoryNavigationPosition,
+  isDirectoryNavigationCursorError,
   queryDirectoryEdge,
-  rememberDirectoryNavigation,
   type DirectoryNavigationDefinition,
+  type DirectoryNavigationStore,
 } from "@/utils/directoryNavigation";
 import { DirectoryPageWaitCancelledError } from "@/utils/directoryPageWaitCancelled";
 import { classifyNavigationError } from "@/utils/telemetry";
@@ -37,7 +36,9 @@ interface PositionLookup {
 }
 
 /** 供预览对比的当前位置键；只用于判断结果是否属于当前预览，不解析游标内容 */
-function positionKeyOf(position: { cursor: string; definition: DirectoryNavigationDefinition } | undefined): string | undefined {
+function positionKeyOf(
+  position: { cursor: string; definition: DirectoryNavigationDefinition } | undefined,
+): string | undefined {
   if (!position) return undefined;
   const { filter, orderBy } = describeDirectoryNavigationDefinition(position.definition);
   return JSON.stringify([position.definition.parentId, filter, orderBy, position.cursor]);
@@ -55,10 +56,11 @@ export default function useSessionNextDirectory(
   sessionId: MaybeRefOrGetter<string>,
   currentDirectory: MaybeRefOrGetter<SessionDirectory | undefined>,
   capture: CaptureNavigationEvent,
+  directoryNavigation: DirectoryNavigationStore,
 ) {
   const currentId = computed(() => toValue(currentDirectory)?.id ?? "");
   const position = computed(() =>
-    currentId.value ? getDirectoryNavigationPosition(currentId.value) : undefined,
+    currentId.value ? directoryNavigation.get(currentId.value) : undefined,
   );
   const positionKey = computed(() => positionKeyOf(position.value));
 
@@ -79,8 +81,8 @@ export default function useSessionNextDirectory(
     const key = directoryLocationKey();
     if (!directory?.parentId || !key) return Promise.resolve();
     if (positionLookup?.key === key) return positionLookup.promise;
-    // 已有位置时也记下已完成的定位结果：游标失效清理位置后，再次决策不会在同一目录上悄悄新开导航
-    if (getDirectoryNavigationPosition(directory.id)) {
+    // 已有位置时记下已完成的定位结果，避免同一目录重复定位；游标失效清理时会一并让该记录失效
+    if (directoryNavigation.get(directory.id)) {
       positionLookup = { key, promise: Promise.resolve() };
       return positionLookup.promise;
     }
@@ -92,8 +94,8 @@ export default function useSessionNextDirectory(
         currentSelectionNavigationDefinition(directory.parentId),
       ).then((found) => {
         // 定位期间目录可能已通过点选或后继推进获得更新的位置，不能再用旧导航覆盖
-        if (found && !getDirectoryNavigationPosition(directory.id)) {
-          rememberDirectoryNavigation(directory.id, found);
+        if (found && !directoryNavigation.get(directory.id)) {
+          directoryNavigation.remember(directory.id, found);
         }
       }),
     };
@@ -207,11 +209,12 @@ export default function useSessionNextDirectory(
 
   /**
    * 解析导航目标：使用当前内存游标在同一导航定义下查询 after + first:1。
-   * 任何查询失败（包括失效/非法游标）清理对应上下文后向上抛出，不能伪装成没有后继。
+   * 查询失败必须向上抛出，不能伪装成没有后继；只有游标类错误丢弃当前位置并允许下次重新定位。
    */
   async function resolveNextDirectory(): Promise<string | undefined> {
     const directoryId = currentId.value;
     const scope = toValue(sessionId);
+    const locationKey = directoryLocationKey();
 
     navigationPreview.value = {
       sessionId: scope,
@@ -227,7 +230,7 @@ export default function useSessionNextDirectory(
       if (currentId.value !== directoryId) {
         throw new DirectoryPageWaitCancelledError("目录导航决策已取消：当前目录已切换");
       }
-      const current = getDirectoryNavigationPosition(directoryId);
+      const current = directoryNavigation.get(directoryId);
       cursorSnapshot = cursorContext();
       if (!current) {
         resolvedNextDirectory = undefined;
@@ -275,10 +278,12 @@ export default function useSessionNextDirectory(
       resolvedNextDirectory = undefined;
       const errorClass = classifyNavigationError(error);
       // 取消不是失败：保留当前目录的导航上下文，由上层静默结束
-      if (errorClass !== "cancelled") {
-        // 失效、非法或定义不匹配的游标：只清理本次使用的上下文，随后把错误交给上层与全局提示
-        const current = getDirectoryNavigationPosition(directoryId);
-        if (current) forgetDirectoryNavigation(directoryId, current.cursor);
+      if (isDirectoryNavigationCursorError(error)) {
+        // 只有游标失效才丢弃对应位置；瞬时网络或链路错误必须保留它，让下一次决策用同一游标重试
+        const queriedCursor = cursorSnapshot?.cursor;
+        if (queriedCursor) directoryNavigation.forget(directoryId, queriedCursor);
+        // 清理后让同一目录的定位结果失效，下一次决策会重新发起无游标查询
+        if (positionLookup?.key === locationKey) positionLookup = undefined;
       }
       trace({
         step: "decision-failed",
@@ -303,7 +308,7 @@ export default function useSessionNextDirectory(
     if (!target || target.directoryId !== directoryId) {
       throw new Error("无法确认下一个目录的导航位置：未解析到匹配的后继边");
     }
-    rememberDirectoryNavigation(directoryId, {
+    directoryNavigation.remember(directoryId, {
       cursor: target.cursor,
       definition: target.definition,
     });

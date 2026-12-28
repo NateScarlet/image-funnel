@@ -111,7 +111,7 @@ export type DirectoryFilters = {
   isCompleted?: InputMaybe<Scalars['Boolean']['input']>;
   /** 按目录名模糊搜索（忽略大小写，包含即匹配） */
   query?: InputMaybe<Scalars['String']['input']>;
-  /** 创建筛选列表的命名可见资格：含子目录的目录始终保留，叶子按两个展示开关与未评级阈值过滤。 */
+  /** 创建筛选列表主导航的命名可见资格：含子目录的目录与叶子目录统一按两个展示开关与未评级阈值过滤。 */
   selection?: InputMaybe<DirectorySelectionFilter>;
   /** 目录内未评级图片数量比较条件 */
   unratedCount?: InputMaybe<IntComparison>;
@@ -133,13 +133,13 @@ export enum DirectoryOrderField {
   PROGRESSIVE_LATEST_IMAGE_TIME = 'PROGRESSIVE_LATEST_IMAGE_TIME'
 }
 
-/** 创建筛选列表的命名可见资格开关与阈值。 */
+/** 创建筛选列表主导航的可见资格开关与阈值。 */
 export type DirectorySelectionFilter = {
-  /** 未评级图片数阈值；开关关闭时只隐藏叶子目录中未评级数小于该值的项 */
+  /** 未评级图片数阈值；开关关闭时隐藏未评级数小于该值的目录 */
   minUnratedCount: Scalars['Int']['input'];
   /** 是否显示已完成目录 */
   showCompleted: Scalars['Boolean']['input'];
-  /** 是否显示未评级图片较少的叶子目录 */
+  /** 是否显示未评级图片较少的目录 */
   showSmallUnrated: Scalars['Boolean']['input'];
 };
 

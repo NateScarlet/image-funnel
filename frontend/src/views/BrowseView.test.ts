@@ -4,6 +4,7 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import type { DirectoryFragment, DirectoryOrderBy } from "@/graphql/generated";
 import type * as DirectoryNavigationModule from "@/utils/directoryNavigation";
 import { ref, toValue } from "vue";
+import useNotification from "@/composables/useNotification";
 
 const mocks = vi.hoisted(() => ({
   queryConnection: vi.fn(),
@@ -63,13 +64,18 @@ vi.mock("idb-keyval", () => ({
   set: vi.fn(async () => undefined),
 }));
 vi.mock("@/composables/useHotkeys", () => ({ useHotkeys: vi.fn() }));
-vi.mock("@/composables/useDevices.ts", () => ({ useDevices: () => ({ pairingRequests: ref([]) }) }));
+vi.mock("@/composables/useDevices.ts", () => ({
+  useDevices: () => ({ pairingRequests: ref([]) }),
+}));
 vi.mock("@/composables/useDirectoryState", () => ({
   useDirectoryState: () => ({ filterRating: ref([]), lastSession: ref(undefined) }),
 }));
 vi.mock("@/composables/useOpenDir", () => ({ useOpenDir: () => ({ revealInExplorer: vi.fn() }) }));
 vi.mock("@/composables/useFileSystemContext", () => ({
-  useFileSystemContext: () => ({ absPath: (rel: string) => `/root/${rel}`, rootPath: ref("/root") }),
+  useFileSystemContext: () => ({
+    absPath: (rel: string) => `/root/${rel}`,
+    rootPath: ref("/root"),
+  }),
 }));
 
 import BrowseView from "./BrowseView.vue";
@@ -95,7 +101,11 @@ function makeEdge(id: string, cursor: string) {
   return { __typename: "DirectoryEdge" as const, cursor, node: makeDir(id) };
 }
 
-function makeConnection(edges: ReturnType<typeof makeEdge>[], endCursor: string | null, hasNextPage: boolean) {
+function makeConnection(
+  edges: ReturnType<typeof makeEdge>[],
+  endCursor: string | null,
+  hasNextPage: boolean,
+) {
   return {
     __typename: "DirectoryConnection" as const,
     edges,
@@ -144,14 +154,20 @@ async function mountBrowse(dirId: string) {
   return { wrapper, router };
 }
 
-function titleStartsWith(wrapper: Awaited<ReturnType<typeof mountBrowse>>["wrapper"], prefix: string) {
+function titleStartsWith(
+  wrapper: Awaited<ReturnType<typeof mountBrowse>>["wrapper"],
+  prefix: string,
+) {
   return wrapper
     .findAll("a")
     .map((link) => link.attributes("title"))
     .find((title) => title?.startsWith(prefix));
 }
 
-function noSibling(wrapper: Awaited<ReturnType<typeof mountBrowse>>["wrapper"], label: "上一个目录" | "下一个目录") {
+function noSibling(
+  wrapper: Awaited<ReturnType<typeof mountBrowse>>["wrapper"],
+  label: "上一个目录" | "下一个目录",
+) {
   return !titleStartsWith(wrapper, label);
 }
 
@@ -165,6 +181,7 @@ function edgeCalls() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useNotification().clear();
   mocks.metadata = {};
   mocks.maxUnratedCount.value = 0;
   mocks.showLargeUnrated.value = false;
@@ -233,14 +250,13 @@ describe("BrowseView 服务端同级目录导航", () => {
   });
 
   test("同一导航内切换同胞沿用导航与返回的边 cursor，前进后可回退且不重开导航", async () => {
-    setMetadata(
-      makeDir("dir-3"),
-      makeDir("dir-2"),
-      makeDir("dir-4"),
-      makeDir("dir-5"),
-    );
+    setMetadata(makeDir("dir-3"), makeDir("dir-2"), makeDir("dir-4"), makeDir("dir-5"));
     mocks.queryConnection.mockResolvedValue(
-      makeConnection([makeEdge("dir-2", "c2"), makeEdge("dir-3", "c3"), makeEdge("dir-4", "c4")], "end", false),
+      makeConnection(
+        [makeEdge("dir-2", "c2"), makeEdge("dir-3", "c3"), makeEdge("dir-4", "c4")],
+        "end",
+        false,
+      ),
     );
     mocks.queryEdge.mockImplementation(async (variables: Record<string, unknown>) => {
       const around: Record<string, { before?: [string, string]; after?: [string, string] }> = {
@@ -304,7 +320,12 @@ describe("BrowseView 服务端同级目录导航", () => {
     mocks.queryConnection.mockReset();
     mocks.queryConnection.mockResolvedValue(
       makeConnection(
-        [makeEdge("dir-2", "c2"), makeEdge("dir-3", "c3"), makeEdge("dir-4", "c4"), makeEdge("dir-new", "cnew")],
+        [
+          makeEdge("dir-2", "c2"),
+          makeEdge("dir-3", "c3"),
+          makeEdge("dir-4", "c4"),
+          makeEdge("dir-new", "cnew"),
+        ],
         "end-new",
         false,
       ),
@@ -317,17 +338,20 @@ describe("BrowseView 服务端同级目录导航", () => {
     expect(edgeCalls()).toContainEqual(expect.objectContaining({ before: "cnew", last: 1 }));
   });
 
-  test("游标错误不作为空后继，清理失效状态并保留错误暴露", async () => {
+  test("相邻项查询本地失败时清理失效状态并向用户提示错误", async () => {
     setMetadata(makeDir("dir-3"));
-    mocks.queryConnection.mockResolvedValue(makeConnection([makeEdge("dir-3", "c3")], "end", false));
-    mocks.queryEdge.mockRejectedValue(new Error("invalid navigation cursor"));
+    mocks.queryConnection.mockResolvedValue(
+      makeConnection([makeEdge("dir-3", "c3")], "end", false),
+    );
+    mocks.queryEdge.mockRejectedValue(new Error("目录导航相邻项查询失败"));
 
     const { wrapper } = await mountBrowse("dir-3");
 
     expect(noSibling(wrapper, "上一个目录")).toBe(true);
     expect(noSibling(wrapper, "下一个目录")).toBe(true);
-    // 失效状态被清理：后续不会继续用同一光标重复查询或伪装成正常空后继
-    expect(console.error).toHaveBeenCalled();
+    expect(useNotification().notifications.value).toContainEqual(
+      expect.objectContaining({ type: "error", message: "目录导航相邻项查询失败" }),
+    );
     expect(mocks.queryEdge).toHaveBeenCalled();
   });
 });

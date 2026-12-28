@@ -1,6 +1,7 @@
 import { describe, expect, test, vi, beforeEach } from "vitest";
 import { effectScope, nextTick, ref } from "vue";
 import { flushPromises } from "@vue/test-utils";
+import { CombinedGraphQLErrors } from "@apollo/client/errors";
 import useBrowseSiblingNavigation from "./useBrowseSiblingNavigation";
 import type { DirectoryConnection, DirectoryEdge } from "@/utils/directoryNavigation";
 import type * as DirectoryNavigationModule from "@/utils/directoryNavigation";
@@ -56,6 +57,26 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const ORDER: DirectoryOrderBy = {
+  field: "PROGRESSIVE_LATEST_IMAGE_TIME" as DirectoryOrderBy["field"],
+  direction: "DESC" as DirectoryOrderBy["direction"],
+};
+
+function setupNavigation(showError: (message: string) => void) {
+  const scope = effectScope();
+  const navigation = scope.run(() =>
+    useBrowseSiblingNavigation({
+      parentId: ref<string | undefined>("parent"),
+      currentDirectoryId: ref("target"),
+      filterBy: ref<DirectoryFilters>({}),
+      orderBy: ref<DirectoryOrderBy>(ORDER),
+      showError,
+    }),
+  );
+  if (!navigation) throw new Error("composable did not initialize");
+  return { navigation, scope };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.queryDirectoryEdge.mockResolvedValue(undefined);
@@ -78,7 +99,13 @@ describe("useBrowseSiblingNavigation", () => {
     });
     const scope = effectScope();
     const navigation = scope.run(() =>
-      useBrowseSiblingNavigation({ parentId, currentDirectoryId, filterBy, orderBy }),
+      useBrowseSiblingNavigation({
+        parentId,
+        currentDirectoryId,
+        filterBy,
+        orderBy,
+        showError: vi.fn(),
+      }),
     );
     if (!navigation) throw new Error("composable did not initialize");
 
@@ -106,6 +133,56 @@ describe("useBrowseSiblingNavigation", () => {
       expect.objectContaining({ after: "cursor-second", first: 1 }),
     );
     expect(navigation.currentCursor.value).toBe("cursor-second");
+    scope.stop();
+  });
+
+  test("定位分页缺少 endCursor 时把本地错误交给 showError", async () => {
+    const connection = makeConnection([makeEdge("other", "cursor-other")], true);
+    connection.pageInfo.endCursor = null;
+    mocks.queryDirectoryConnection.mockResolvedValue(connection);
+    const showError = vi.fn();
+    const { scope } = setupNavigation(showError);
+
+    await flushPromises();
+    await nextTick();
+
+    expect(showError).toHaveBeenCalledWith("目录导航缺少继续分页所需的 endCursor");
+    scope.stop();
+  });
+
+  test("相邻项查询本地失败时提示错误并清理失效状态", async () => {
+    mocks.queryDirectoryConnection.mockResolvedValue(
+      makeConnection([makeEdge("target", "cursor-target")]),
+    );
+    mocks.queryDirectoryEdge.mockRejectedValue(new Error("相邻目录查询失败"));
+    const showError = vi.fn();
+    const { navigation, scope } = setupNavigation(showError);
+
+    await flushPromises();
+    await nextTick();
+
+    expect(showError).toHaveBeenCalledWith("相邻目录查询失败");
+    expect(navigation.currentCursor.value).toBeUndefined();
+    scope.stop();
+  });
+
+  test("相邻项 GraphQL 错误交给全局错误链，不在本地重复提示", async () => {
+    mocks.queryDirectoryConnection.mockResolvedValue(
+      makeConnection([makeEdge("target", "cursor-target")]),
+    );
+    mocks.queryDirectoryEdge.mockRejectedValue(
+      new CombinedGraphQLErrors({
+        data: null,
+        errors: [{ message: "服务器错误" }],
+      }),
+    );
+    const showError = vi.fn();
+    const { scope } = setupNavigation(showError);
+
+    await flushPromises();
+    await nextTick();
+
+    expect(showError).not.toHaveBeenCalled();
     scope.stop();
   });
 });

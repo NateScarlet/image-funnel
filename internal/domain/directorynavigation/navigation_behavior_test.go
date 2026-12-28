@@ -212,6 +212,32 @@ func TestTraverse_BackwardDoesNotReadPendingOrWaitForScan(t *testing.T) {
 	}
 }
 
+func TestTraverse_SelectionFrozenMembersRemainReturnableAfterCompletion(t *testing.T) {
+	g := newFakeGateway()
+	a := g.add("a", "parent", nil)
+	b := g.add("b", "parent", nil)
+	// a 为有子目录且未完成、未评级数达标；b 为叶子且未评级数达标，二者都符合筛选。
+	g.views[a] = directorynavigation.NewDirectoryView(a, "a", false, true, 1, 5, nil)
+	g.views[b] = directorynavigation.NewDirectoryView(b, "b", false, false, 1, 5, nil)
+	svc, cleanup := newTestService(g)
+	defer cleanup()
+
+	filter := shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: false, ShowSmallUnrated: false, MinUnratedCount: 2}}
+	first := takeEdges(t, svc.Traverse(context.Background(), scalar.ToID("parent"), filter, ascending(), nil), 2)
+	assertSameIDs(t, first, "a", "b")
+
+	// 两个目录之后都变为已完成，不再是新导航的成员；已冻结成员仍保留且可返回。
+	g.views[a] = directorynavigation.NewDirectoryView(a, "a", true, true, 1, 5, nil)
+	g.views[b] = directorynavigation.NewDirectoryView(b, "b", true, false, 1, 5, nil)
+	previous := collect(t, svc.Traverse(context.Background(), scalar.ToID("parent"), filter, descending(), &first[1].Cursor))
+	assertSameIDs(t, previous, "a")
+	if previous[0].Cursor != first[0].Cursor {
+		t.Fatal("backward traversal must reuse the cursor of the frozen item")
+	}
+	forward := collect(t, svc.Traverse(context.Background(), scalar.ToID("parent"), filter, ascending(), &first[0].Cursor))
+	assertSameIDs(t, forward, "b")
+}
+
 func TestTraverse_InitialBudgetWaitsForComparableHead(t *testing.T) {
 	g := newFakeGateway()
 	t1 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)

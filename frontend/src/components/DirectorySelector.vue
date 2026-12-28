@@ -73,17 +73,6 @@
           </template>
         </div>
 
-        <!-- 服务端已隐藏不符合筛选条件的目录，空结果仅提示无匹配项 -->
-        <div
-          v-if="items.length === 0 && !loading"
-          class="py-8 flex flex-col items-center justify-center text-primary-400 gap-2 select-none"
-        >
-          <svg class="w-8 h-8 text-primary-500" viewBox="0 0 24 24">
-            <path :d="mdiFolder" fill="currentColor" />
-          </svg>
-          <span class="text-sm">{{ searchQuery.trim() ? "未找到匹配的子目录" : "无子目录" }}</span>
-        </div>
-
         <!-- 加载更多分页控制 -->
         <div
           v-if="hasNextPage"
@@ -135,6 +124,17 @@
           </div>
         </div>
       </div>
+
+      <!-- 服务端已隐藏不符合筛选条件的目录，空结果仅提示无匹配项 -->
+      <div
+        v-else
+        class="py-8 flex flex-col items-center justify-center text-primary-400 gap-2 select-none"
+      >
+        <svg class="w-8 h-8 text-primary-500" viewBox="0 0 24 24">
+          <path :d="mdiFolder" fill="currentColor" />
+        </svg>
+        <span class="text-sm">{{ searchQuery.trim() ? "未找到匹配的子目录" : "无子目录" }}</span>
+      </div>
     </div>
   </div>
 </template>
@@ -154,9 +154,9 @@ import {
 import { evaluateDirectoryCompletion } from "@/utils/directoryCompletion";
 import {
   buildSelectionDirectoryFilter,
-  rememberDirectoryNavigation,
   selectionDirectoryOrder,
 } from "@/utils/directoryNavigation";
+import { useDirectoryNavigationStore } from "@/composables/useDirectoryNavigationStore";
 import useDirectories from "../composables/useDirectories";
 import useInfiniteScroll from "../composables/useInfiniteScroll";
 import type { DirectoryFragment } from "@/graphql/generated";
@@ -166,6 +166,7 @@ defineProps<{
 }>();
 
 const selectedId = defineModel<string>();
+const directoryNavigation = useDirectoryNavigationStore();
 
 const searchState = ref({ query: "", directoryId: "" });
 
@@ -195,17 +196,38 @@ const selectionFilter = computed(() =>
   }),
 );
 
-/** 当前列表所属的导航定义：点击条目时随该边游标一起保存到内存导航上下文 */
+/** 主导航定义：点击主导航条目时随该边游标一起保存到内存导航上下文 */
 const navigationDefinition = computed(() => ({
   parentId: selectedId.value || "",
   filterBy: selectionFilter.value,
   orderBy: selectionDirectoryOrder,
 }));
 
-const { currentDirectory, directories, hasNextPage, fetchMore } = useDirectories(
+const {
+  currentDirectory,
+  directories: navigationDirectories,
+  hasNextPage: hasNextNavigationPage,
+  fetchMore: fetchNavigationMore,
+} = useDirectories(
   () => ({
     id: selectedId.value || "",
     filterBy: selectionFilter.value,
+    orderBy: selectionDirectoryOrder,
+  }),
+  {
+    loadingCount: backgroundLoadingCount,
+  },
+);
+
+/** 额外展示查询：含子目录的目录即使不满足筛选条件也保留，但只用于展示，不写入导航位置上下文。 */
+const {
+  directories: extraDirectories,
+  hasNextPage: hasExtraNextPage,
+  fetchMore: fetchExtraMore,
+} = useDirectories(
+  () => ({
+    id: selectedId.value || "",
+    filterBy: { hasChild: true },
     orderBy: selectionDirectoryOrder,
   }),
   {
@@ -230,23 +252,53 @@ function toItem(dir: DirectoryFragment) {
   };
 }
 
-/** 列表严格按服务端导航返回的边顺序渲染，每条边携带自己的不透明游标 */
-const items = computed(() =>
-  directories.value.map(({ dir, cursor }) => ({
+type DirectoryListItem =
+  | (ReturnType<typeof toItem> & { navigable: true; cursor: string })
+  | (ReturnType<typeof toItem> & { navigable: false });
+
+/** 主导航结果严格按服务端返回的边顺序排列，每条边携带自己的不透明游标 */
+const navigationItems = computed<DirectoryListItem[]>(() =>
+  navigationDirectories.value.map(({ dir, cursor }) => ({
     ...toItem(dir),
     cursor,
+    navigable: true,
   })),
 );
 
+/** 额外展示结果按相同服务端顺序追加在主查询之后，与主查询重复的目录只保留主查询中的那一份 */
+const extraItems = computed<DirectoryListItem[]>(() => {
+  const navigationIds = new Set(navigationDirectories.value.map(({ dir }) => dir.id));
+  return extraDirectories.value
+    .filter(({ dir }) => !navigationIds.has(dir.id))
+    .map(({ dir }) => ({
+      ...toItem(dir),
+      navigable: false,
+    }));
+});
+
+const items = computed<DirectoryListItem[]>(() => [...navigationItems.value, ...extraItems.value]);
+
+const hasNextPage = computed(() => hasNextNavigationPage.value || hasExtraNextPage.value);
+
+/** 加载更多时按需推进有下一页的查询，额外展示查询的游标不参与主导航位置 */
+async function fetchMore(): Promise<void> {
+  await Promise.all([
+    hasNextNavigationPage.value ? fetchNavigationMore() : undefined,
+    hasExtraNextPage.value ? fetchExtraMore() : undefined,
+  ]);
+}
+
 /**
- * 选中子目录并记录进入位置。必须先记录再切换 selectedId：
+ * 选中子目录；只有主导航条目才记录进入位置。必须先记录再切换 selectedId：
  * 切换后搜索词会按目录隔离重置，无法再取到本列表的导航定义。
  */
-function selectDirectory(item: (typeof items.value)[number]) {
-  rememberDirectoryNavigation(item.dir.id, {
-    cursor: item.cursor,
-    definition: navigationDefinition.value,
-  });
+function selectDirectory(item: DirectoryListItem) {
+  if (item.navigable) {
+    directoryNavigation.remember(item.dir.id, {
+      cursor: item.cursor,
+      definition: navigationDefinition.value,
+    });
+  }
   selectedId.value = item.dir.id;
 }
 

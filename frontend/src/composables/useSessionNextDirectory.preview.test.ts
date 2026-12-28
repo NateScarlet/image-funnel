@@ -9,11 +9,12 @@ vi.mock("@/graphql/utils/query", () => ({ default: mocks.queryMock }));
 
 import useSessionNextDirectory from "./useSessionNextDirectory";
 import {
-  clearDirectoryNavigationPositions,
-  getDirectoryNavigationPosition,
-  rememberDirectoryNavigation,
+  createDirectoryNavigationStore,
   type DirectoryNavigationDefinition,
+  type DirectoryNavigationStore,
 } from "@/utils/directoryNavigation";
+
+let directoryNavigation: DirectoryNavigationStore;
 
 const ORDER: DirectoryOrderBy = {
   field: "PROGRESSIVE_LATEST_IMAGE_TIME",
@@ -80,20 +81,25 @@ function setup(sessionId: Ref<string>, directoryId: string) {
   const scope = effectScope();
   let result!: ReturnType<typeof useSessionNextDirectory>;
   scope.run(() => {
-    result = useSessionNextDirectory(sessionId, currentDirectory, (event) => events.push(event));
+    result = useSessionNextDirectory(
+      sessionId,
+      currentDirectory,
+      (event) => events.push(event),
+      directoryNavigation,
+    );
   });
   return { result, currentDirectory, events };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  clearDirectoryNavigationPositions();
+  directoryNavigation = createDirectoryNavigationStore();
   mocks.queryMock.mockResolvedValue(resultWith([]));
 });
 
 describe("useSessionNextDirectory 预览", () => {
   test("预览只查询当前上下文的后继边，不修改已保存的游标", async () => {
-    rememberDirectoryNavigation("dir-c", { cursor: "cursor-c", definition: DEFINITION });
+    directoryNavigation.remember("dir-c", { cursor: "cursor-c", definition: DEFINITION });
     mocks.queryMock.mockResolvedValue(resultWith([makeEdge("dir-d", "cursor-d")]));
     const { result } = setup(ref("session-c"), "dir-c");
     await flushPromises();
@@ -106,11 +112,11 @@ describe("useSessionNextDirectory 预览", () => {
     };
     expect(options.variables).toMatchObject({ id: "parent-id", after: "cursor-c", first: 1 });
     expect(options.context).toEqual({ suppressError: true });
-    expect(getDirectoryNavigationPosition("dir-c")?.cursor).toBe("cursor-c");
+    expect(directoryNavigation.get("dir-c")?.cursor).toBe("cursor-c");
   });
 
   test("决策期间冻结预览且不泄漏到切换后的会话", async () => {
-    rememberDirectoryNavigation("dir-c", { cursor: "cursor-c", definition: DEFINITION });
+    directoryNavigation.remember("dir-c", { cursor: "cursor-c", definition: DEFINITION });
     mocks.queryMock.mockResolvedValue(resultWith([makeEdge("dir-d", "cursor-d")]));
     const sessionId = ref("session-c");
     const { result, currentDirectory } = setup(sessionId, "dir-c");
@@ -135,14 +141,14 @@ describe("useSessionNextDirectory 预览", () => {
   });
 
   test("预览查询失败不清空上下文，也不伪装成没有后继的决策", async () => {
-    rememberDirectoryNavigation("dir-c", { cursor: "cursor-c", definition: DEFINITION });
+    directoryNavigation.remember("dir-c", { cursor: "cursor-c", definition: DEFINITION });
     mocks.queryMock.mockRejectedValue(new Error("stale cursor"));
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const { result } = setup(ref("session-c"), "dir-c");
       await flushPromises();
       expect(result.nextDirectoryId.value).toBeUndefined();
-      expect(getDirectoryNavigationPosition("dir-c")?.cursor).toBe("cursor-c");
+      expect(directoryNavigation.get("dir-c")?.cursor).toBe("cursor-c");
     } finally {
       consoleError.mockRestore();
     }

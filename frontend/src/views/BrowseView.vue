@@ -337,6 +337,7 @@ import NotificationCenterButton from "../components/NotificationCenterButton.vue
 import TrashHistoryButton from "../components/TrashHistoryButton.vue";
 import { useDevices } from "@/composables/useDevices.ts";
 import { captureViewerEvent } from "@/utils/telemetry";
+import useNotification from "@/composables/useNotification";
 
 const { pairingRequests } = useDevices();
 const moreMenuDialog = useModalDialog();
@@ -420,6 +421,7 @@ function goToParent() {
 
 // #region 目录与子目录查询
 const loadingCount = ref(0);
+const { showError } = useNotification();
 
 // 查询当前目录自身元数据；显式声明目录导航排序，first:0 仅取元数据不推进导航
 const { currentDirectory } = useDirectories(
@@ -457,6 +459,7 @@ const { previousSibling: prevSibling, nextSibling } = useBrowseSiblingNavigation
   currentDirectoryId,
   filterBy: siblingFilter,
   orderBy: browseDirectoryOrder,
+  showError,
 });
 
 // 提取目录名用于 UI 展示

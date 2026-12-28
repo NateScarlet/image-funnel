@@ -9,8 +9,8 @@ type IntComparison struct {
 	Lte *int
 }
 
-// DirectorySelectionFilter 表达创建筛选会话列表的可见资格；
-// 含子目录的目录始终保留以便继续向下选择。
+// DirectorySelectionFilter 表达创建筛选会话列表主导航的可见资格；
+// 条件对叶子目录与含子目录的目录统一生效。
 type DirectorySelectionFilter struct {
 	ShowCompleted    bool
 	ShowSmallUnrated bool

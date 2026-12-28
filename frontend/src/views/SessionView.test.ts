@@ -5,6 +5,8 @@ import { nextTick, ref, type Ref } from "vue";
 import type { ImageFragment, SessionFragment } from "@/graphql/generated";
 import { ImageAction } from "@/graphql/generated";
 import Time from "@/utils/Time";
+import { createDirectoryNavigationStore } from "@/utils/directoryNavigation";
+import { directoryNavigationStoreKey } from "@/composables/useDirectoryNavigationStore";
 
 const sessionHolder = vi.hoisted(() => ({
   current: undefined as unknown as Ref<SessionFragment | undefined>,
@@ -175,7 +177,12 @@ function mountSession(): VueWrapper {
   const wrapper = mount(SessionView, {
     props: { id: "session-1" },
     // 会话不存在分支里的 RouterLink 不参与本用例，模板编译期会解析该组件名，需显式占位
-    global: { stubs: { RouterLink: true } },
+    global: {
+      stubs: { RouterLink: true },
+      provide: {
+        [directoryNavigationStoreKey as symbol]: createDirectoryNavigationStore(),
+      },
+    },
   });
   wrappers.push(wrapper);
   return wrapper;

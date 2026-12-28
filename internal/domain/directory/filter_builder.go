@@ -73,9 +73,7 @@ func (fb *FilterBuilder) BuildViews(filters shared.DirectoryFilters) func(Direct
 	if v := filters.Selection; v != nil {
 		selection := *v
 		b.Add(func(view DirectoryView) bool {
-			if view.HasChild() {
-				return true
-			}
+			// selection 对所有目录统一生效；含子目录的目录仅通过显式的 HasChild 条件作为选择器额外展示项。
 			completedAllowed := selection.ShowCompleted || !view.IsCompleted()
 			smallUnratedAllowed := selection.ShowSmallUnrated || view.UnratedCount() >= selection.MinUnratedCount
 			return completedAllowed && smallUnratedAllowed

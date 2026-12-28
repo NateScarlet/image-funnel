@@ -38,9 +38,9 @@ func TestTraverse_DerivedVisibilityFilters(t *testing.T) {
 		filter shared.DirectoryFilters
 		want   []string
 	}{
-		{"selection hide completed and small unrated", shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: false, ShowSmallUnrated: false, MinUnratedCount: 2}}, []string{"c", "d", "e"}},
-		{"selection show completed", shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: true, ShowSmallUnrated: false, MinUnratedCount: 2}}, []string{"a", "c", "d", "e"}},
-		{"selection show small unrated", shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: false, ShowSmallUnrated: true, MinUnratedCount: 2}}, []string{"b", "c", "d", "e"}},
+		{"selection hide completed and small unrated", shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: false, ShowSmallUnrated: false, MinUnratedCount: 2}}, []string{"c", "e"}},
+		{"selection show completed", shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: true, ShowSmallUnrated: false, MinUnratedCount: 2}}, []string{"a", "c", "e"}},
+		{"selection show small unrated", shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: false, ShowSmallUnrated: true, MinUnratedCount: 2}}, []string{"b", "c", "e"}},
 		{"selection show both", shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: true, ShowSmallUnrated: true, MinUnratedCount: 2}}, []string{"a", "b", "c", "d", "e"}},
 		{"browse hide uncompleted and large unrated", shared.DirectoryFilters{Browse: &shared.DirectoryBrowseFilter{ShowUncompleted: false, ShowLargeUnrated: false, MaxUnratedCount: 2}}, []string{"d", "e"}},
 		{"browse show uncompleted", shared.DirectoryFilters{Browse: &shared.DirectoryBrowseFilter{ShowUncompleted: true, ShowLargeUnrated: false, MaxUnratedCount: 2}}, []string{"b", "d", "e"}},
@@ -53,4 +53,16 @@ func TestTraverse_DerivedVisibilityFilters(t *testing.T) {
 			assertSameIDs(t, edges, tc.want...)
 		})
 	}
+}
+
+func TestTraverse_SelectionShowCompletedIncludesCompletedChildDirectory(t *testing.T) {
+	g := newFakeGateway()
+	dirID := g.add("a", "parent", nil)
+	g.views[dirID] = directorynavigation.NewDirectoryView(dirID, "a", true, true, 1, 5, nil)
+	svc, cleanup := newTestService(g)
+	defer cleanup()
+
+	filter := shared.DirectoryFilters{Selection: &shared.DirectorySelectionFilter{ShowCompleted: true, ShowSmallUnrated: false, MinUnratedCount: 2}}
+	edges := collect(t, svc.Traverse(context.Background(), scalar.ToID("parent"), filter, ascending(), nil))
+	assertSameIDs(t, edges, "a")
 }
