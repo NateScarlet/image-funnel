@@ -15,6 +15,7 @@ from .prompt_locator import (
 from .lora_handler import LORA_HANDLERS
 from .prompt_fragment import PromptFragment
 from .prompt_target import primary_target
+from .widget_values import set_widget_value
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -176,13 +177,13 @@ class WeightManager:
                         raise ValueError(
                             f"Workflow data is out of sync with prompt for KSampler node {src.node_id}"
                         )
-                    wv[3] = weight
+                    set_widget_value(node_info, 3, weight)
                 elif node_info.node_type == "KSamplerAdvanced":
                     if not wv or len(wv) < 5 or not isinstance(wv[4], (int, float)):
                         raise ValueError(
                             f"Workflow data is out of sync with prompt for KSamplerAdvanced node {src.node_id}"
                         )
-                    wv[4] = weight
+                    set_widget_value(node_info, 4, weight)
                 else:
                     raise ValueError(
                         f"Workflow data is out of sync with prompt for KSampler node {src.node_id}"
@@ -198,7 +199,7 @@ class WeightManager:
                     raise ValueError(
                         f"Workflow data is out of sync with prompt for primitive node {src.src_node_id}"
                     )
-                wv[0] = weight
+                set_widget_value(src_node_info, 0, weight)
 
         return modified
 
@@ -310,7 +311,7 @@ class WeightManager:
                     raise ValueError(
                         f"Workflow data is out of sync with prompt for node {src.node_id}"
                     )
-                wv[0] = target_width
+                set_widget_value(node_info, 0, target_width)
             else:
                 w_info = self._accessor.nodes_cache.get(src.width_src_node_id)
                 if not w_info or w_info.is_disabled:
@@ -322,7 +323,7 @@ class WeightManager:
                     raise ValueError(
                         f"Workflow data is out of sync with prompt for primitive node {src.width_src_node_id}"
                     )
-                w_wv[0] = target_width
+                set_widget_value(w_info, 0, target_width)
 
             # Update height workflow widget
             if src.height_src_node_id == src.node_id:
@@ -331,7 +332,7 @@ class WeightManager:
                     raise ValueError(
                         f"Workflow data is out of sync with prompt for node {src.node_id}"
                     )
-                wv[1] = target_height
+                set_widget_value(node_info, 1, target_height)
             else:
                 h_info = self._accessor.nodes_cache.get(src.height_src_node_id)
                 if not h_info or h_info.is_disabled:
@@ -343,7 +344,7 @@ class WeightManager:
                     raise ValueError(
                         f"Workflow data is out of sync with prompt for primitive node {src.height_src_node_id}"
                     )
-                h_wv[0] = target_height
+                set_widget_value(h_info, 0, target_height)
 
         return modified
 

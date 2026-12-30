@@ -9,6 +9,7 @@ from typing import Dict, Any, List
 
 from .node_accessor import NodeAccessor
 from .prompt_locator import KNOWN_PRIMITIVE_TYPES, find_terminal_input, NodeInfo
+from .widget_values import set_widget_value
 
 
 class SeedManager:
@@ -66,7 +67,7 @@ class SeedManager:
                         new_seed = random.randint(1, 1125899906842624)
 
                     # A. 更新 workflow 中的数值
-                    widgets_values[idx] = new_seed
+                    set_widget_value(node_info, idx, new_seed)
                     modified_count += 1
 
                     # B. 映射到 API (prompt) 端节点 ID 列表

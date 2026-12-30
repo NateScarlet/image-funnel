@@ -17,6 +17,7 @@ from .prompt_locator import (
 )
 from .prompt_fragment import PromptFragment
 from .prompt_target import locate_targets
+from .widget_values import set_widget_value
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ class WorkflowPromptPair:
             raise ValueError(
                 f"Workflow node '{node_id}' of type '{node_info.node_type}' does not contain editable text widgets"
             )
-        wv[0] = text
+        set_widget_value(node_info, 0, text)
 
         # 查找并在所有挂载此代理控件的主图实例节点上同步更新 widgets_values
         child_id = node_id.rsplit(":", 1)[1] if ":" in node_id else node_id
@@ -124,7 +125,7 @@ class WorkflowPromptPair:
                                                 ]
                                     info.widgets_values.append(default_val)
 
-                                info.widgets_values[idx] = text
+                                set_widget_value(info, idx, text)
                                 break
 
     def get_prompt_input(self, node_id: str, input_key: str) -> Any:

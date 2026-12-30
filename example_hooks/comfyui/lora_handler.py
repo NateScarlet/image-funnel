@@ -11,6 +11,7 @@ from typing import Dict, List, Set, Any, Optional, cast
 
 from .node_accessor import NodeAccessor
 from .prompt_locator import find_terminal_input, NodeInfo
+from .widget_values import set_widget_value
 
 
 class LoraLoaderHandler(ABC):
@@ -114,7 +115,7 @@ class NativeLoraLoaderHandler(LoraLoaderHandler):
                             raise ValueError(
                                 f"Workflow data is out of sync with prompt for primitive node {src_nid}"
                             )
-                        wf_node.widgets_values[0] = weight
+                        set_widget_value(wf_node, 0, weight)
                     modified = True
 
             # 只有在修改 prompt 成功后，才同步修改该节点在 workflow 中的 widgets_values
@@ -134,7 +135,7 @@ class NativeLoraLoaderHandler(LoraLoaderHandler):
                         raise ValueError(
                             f"Workflow data is out of sync with prompt for LoraLoader node {node_info.node_id}"
                         )
-                    node_info.widgets_values[1] = weight
+                    set_widget_value(node_info, 1, weight)
                 if "strength_clip" in inputs:
                     if len(node_info.widgets_values) <= 2 or not isinstance(
                         node_info.widgets_values[2], (int, float)
@@ -142,7 +143,7 @@ class NativeLoraLoaderHandler(LoraLoaderHandler):
                         raise ValueError(
                             f"Workflow data is out of sync with prompt for LoraLoader node {node_info.node_id}"
                         )
-                    node_info.widgets_values[2] = weight
+                    set_widget_value(node_info, 2, weight)
 
         return modified
 
@@ -214,7 +215,7 @@ class PowerLoraLoaderHandler(LoraLoaderHandler):
                 )
             for ml in modified_loras:
                 slot_found = False
-                for val in node_info.widgets_values:
+                for idx, val in enumerate(node_info.widgets_values):
                     if isinstance(val, dict) and "lora" in val:
                         val_dict = cast(Dict[str, Any], val)
                         lora_path = val_dict.get("lora", "")
@@ -223,6 +224,7 @@ class PowerLoraLoaderHandler(LoraLoaderHandler):
                             and ml.lower() in lora_path.lower()
                         ):
                             val_dict["strength"] = weight
+                            set_widget_value(node_info, idx, val_dict)
                             slot_found = True
                 if not slot_found:
                     raise ValueError(

@@ -635,6 +635,29 @@ class TestSeedUpdate(unittest.TestCase):
         self.assertEqual(workflow["nodes"][0]["widgets_values"][0], 11)
         self.assertEqual(workflow["nodes"][1]["widgets_values"][0], 21)
 
+    def test_update_seeds_syncs_named_widget_values(self):
+        """ComfyUI 0.50+ 按名称恢复控件时，种子也要写入 widgets_values_named"""
+        workflow = {
+            "nodes": [
+                {
+                    "id": "1",
+                    "type": "KSampler",
+                    "widgets_values": [12345, "increment", 20, 7.0],
+                    "widgets_values_named": {
+                        "seed": 12345,
+                        "control_after_generate": "increment",
+                        "steps": 20,
+                        "cfg": 7.0,
+                    },
+                }
+            ]
+        }
+        prompt = {"1": {"class_type": "KSampler", "inputs": {"seed": 12345}}}
+        mgr, _ = self._seed_mgr(workflow, prompt)
+        mgr.update_seeds()
+        self.assertEqual(workflow["nodes"][0]["widgets_values"][0], 12346)
+        self.assertEqual(workflow["nodes"][0]["widgets_values_named"]["seed"], 12346)
+
 
 # #endregion
 
@@ -843,14 +866,26 @@ class TestCfgWeight(unittest.TestCase):
                     "id": "1",
                     "type": "KSampler",
                     "widgets_values": [123, "fixed", 20, 7.0],
+                    "widgets_values_named": {
+                        "seed": 123,
+                        "control_after_generate": "fixed",
+                        "steps": 20,
+                        "cfg": 7.0,
+                    },
                 },
-                {"id": "2", "type": "PrimitiveFloat", "widgets_values": [7.0]},
+                {
+                    "id": "2",
+                    "type": "PrimitiveFloat",
+                    "widgets_values": [7.0],
+                    "widgets_values_named": {"value": 7.0},
+                },
             ],
         }
         mgr, _ = self._weight_mgr(workflow, prompt)
         mgr.modify_cfg_weights(9.0)
         self.assertEqual(prompt["2"]["inputs"]["value"], 9.0)
         self.assertEqual(workflow["nodes"][1]["widgets_values"][0], 9.0)
+        self.assertEqual(workflow["nodes"][1]["widgets_values_named"]["value"], 9.0)
 
     def test_modify_cfg_weights_ksampler_advanced(self):
         prompt = {"1": {"class_type": "KSamplerAdvanced", "inputs": {"cfg": 7.0}}}
@@ -860,12 +895,20 @@ class TestCfgWeight(unittest.TestCase):
                     "id": "1",
                     "type": "KSamplerAdvanced",
                     "widgets_values": [123, "fixed", 20, 7.0, 1.0],
+                    "widgets_values_named": {
+                        "seed": 123,
+                        "control_after_generate": "fixed",
+                        "steps": 20,
+                        "noise_seed": 1.0,
+                        "cfg": 7.0,
+                    },
                 },
             ],
         }
         mgr, _ = self._weight_mgr(workflow, prompt)
         mgr.modify_cfg_weights(9.0)
         self.assertEqual(workflow["nodes"][0]["widgets_values"][4], 9.0)
+        self.assertEqual(workflow["nodes"][0]["widgets_values_named"]["cfg"], 9.0)
 
     def test_modify_cfg_weights_with_node_ids(self):
         prompt = {
@@ -1041,6 +1084,29 @@ class TestCfgWeight(unittest.TestCase):
         mgr, _ = self._weight_mgr(workflow, prompt)
         count = mgr.modify_cfg_weights(9.0)
         self.assertEqual(count, 0)
+
+    def test_modify_cfg_weights_syncs_named_widget_values(self):
+        """ComfyUI 0.50+ 按名称恢复控件时，CFG 也要写入 widgets_values_named"""
+        prompt = {"1": {"class_type": "KSampler", "inputs": {"cfg": 7.0}}}
+        workflow = {
+            "nodes": [
+                {
+                    "id": "1",
+                    "type": "KSampler",
+                    "widgets_values": [123, "fixed", 20, 7.0],
+                    "widgets_values_named": {
+                        "seed": 123,
+                        "control_after_generate": "fixed",
+                        "steps": 20,
+                        "cfg": 7.0,
+                    },
+                }
+            ]
+        }
+        mgr, _ = self._weight_mgr(workflow, prompt)
+        mgr.modify_cfg_weights(9.0)
+        self.assertEqual(workflow["nodes"][0]["widgets_values"][3], 9.0)
+        self.assertEqual(workflow["nodes"][0]["widgets_values_named"]["cfg"], 9.0)
 
 
 # #endregion
@@ -2183,6 +2249,11 @@ class TestAspectAdjustment(unittest.TestCase):
                     "id": "1",
                     "type": "EmptyLatentImage",
                     "widgets_values": [512, 512, 1],
+                    "widgets_values_named": {
+                        "width": 512,
+                        "height": 512,
+                        "batch_size": 1,
+                    },
                 },
             ]
         }
@@ -2201,6 +2272,8 @@ class TestAspectAdjustment(unittest.TestCase):
         self.assertEqual(prompt["1"]["inputs"]["height"], 384)
         self.assertEqual(workflow["nodes"][0]["widgets_values"][0], 680)
         self.assertEqual(workflow["nodes"][0]["widgets_values"][1], 384)
+        self.assertEqual(workflow["nodes"][0]["widgets_values_named"]["width"], 680)
+        self.assertEqual(workflow["nodes"][0]["widgets_values_named"]["height"], 384)
 
     def test_aspect_swap(self):
         # 原始 768x1344，交换后应为 1344x768
@@ -2408,8 +2481,18 @@ class TestAspectAdjustment(unittest.TestCase):
         workflow = {
             "nodes": [
                 {"id": "1", "type": "EmptyLatentImage", "widgets_values": [1]},
-                {"id": "2", "type": "PrimitiveInt", "widgets_values": [512]},
-                {"id": "3", "type": "PrimitiveInt", "widgets_values": [512]},
+                {
+                    "id": "2",
+                    "type": "PrimitiveInt",
+                    "widgets_values": [512],
+                    "widgets_values_named": {"value": 512},
+                },
+                {
+                    "id": "3",
+                    "type": "PrimitiveInt",
+                    "widgets_values": [512],
+                    "widgets_values_named": {"value": 512},
+                },
             ]
         }
         prompt = {
@@ -2427,6 +2510,8 @@ class TestAspectAdjustment(unittest.TestCase):
         self.assertEqual(prompt["3"]["inputs"]["value"], 384)
         self.assertEqual(workflow["nodes"][1]["widgets_values"][0], 680)
         self.assertEqual(workflow["nodes"][2]["widgets_values"][0], 384)
+        self.assertEqual(workflow["nodes"][1]["widgets_values_named"]["value"], 680)
+        self.assertEqual(workflow["nodes"][2]["widgets_values_named"]["value"], 384)
 
     def test_modify_aspect_ratio_returns_count(self):
         """单个 latent 节点的 w/h source 都存在时返回 2"""
@@ -2548,6 +2633,39 @@ class TestAdjustOutputDirectory(unittest.TestCase):
         ).adjust_output_directory("sub1/sub2", "")
         self.assertEqual(prompt["9"]["inputs"]["filename_prefix"], "sub1/sub2/ComfyUI")
         self.assertEqual(workflow["nodes"][0]["widgets_values"][0], "sub1/sub2/ComfyUI")
+
+    def test_adjust_output_directory_flattened_prefix_syncs_named_widget_value(self):
+        """无模板静态前缀被重写时，SaveImage 的命名值也要同步"""
+        workflow = {
+            "nodes": [
+                {
+                    "id": "9",
+                    "type": "SaveImage",
+                    "widgets_values": ["Old/ComfyUI"],
+                    "widgets_values_named": {"filename_prefix": "Old/ComfyUI"},
+                }
+            ]
+        }
+        prompt = {
+            "9": {
+                "class_type": "SaveImage",
+                "inputs": {"filename_prefix": "Old/ComfyUI"},
+            }
+        }
+        pair = WorkflowPromptPair(workflow, prompt)
+        FilenameManager(
+            pair, pair.date_filename_nodes, pair.title_to_node, _NOW
+        ).adjust_output_directory("sub1/sub2", "")
+        self.assertEqual(
+            prompt["9"]["inputs"]["filename_prefix"], "sub1/sub2/Old__ComfyUI"
+        )
+        self.assertEqual(
+            workflow["nodes"][0]["widgets_values"][0], "sub1/sub2/Old__ComfyUI"
+        )
+        self.assertEqual(
+            workflow["nodes"][0]["widgets_values_named"]["filename_prefix"],
+            "sub1/sub2/Old__ComfyUI",
+        )
 
     def test_adjust_output_directory_simple_already_matched(self):
         """无模板时前缀与当前目录已匹配则不变"""
@@ -2950,6 +3068,68 @@ class TestAdjustOutputDirectory(unittest.TestCase):
             "%Project.value%/%Title.value%/%date:yyyyMMdd_hhmmss%",
         )
 
+    def test_adjust_output_directory_syncs_named_widget_values(self):
+        """ComfyUI 0.50+ 按名称恢复控件：Project/Title 的命名值必须同步更新"""
+        workflow = {
+            "nodes": [
+                {
+                    "id": "1",
+                    "type": "SaveImage",
+                    "widgets_values": [
+                        "%Project.value%/%Title.value%/%date:yyyyMMdd_hhmmss%"
+                    ],
+                    "widgets_values_named": {
+                        "filename_prefix": "%Project.value%/%Title.value%/%date:yyyyMMdd_hhmmss%"
+                    },
+                },
+                {
+                    "id": "2",
+                    "type": "PrimitiveString",
+                    "widgets_values": ["TODO"],
+                    "widgets_values_named": {"value": "TODO"},
+                },
+                {
+                    "id": "3",
+                    "type": "PrimitiveString",
+                    "widgets_values": [""],
+                    "widgets_values_named": {"value": ""},
+                },
+            ]
+        }
+        prompt = {
+            "1": {
+                "class_type": "SaveImage",
+                "inputs": {"filename_prefix": "TODO//20260601_120000"},
+                "_meta": {"title": "Save Image"},
+            },
+            "2": {
+                "class_type": "PrimitiveString",
+                "inputs": {"value": "TODO"},
+                "_meta": {"title": "Project"},
+            },
+            "3": {
+                "class_type": "PrimitiveString",
+                "inputs": {"value": ""},
+                "_meta": {"title": "Title"},
+            },
+        }
+        pair = WorkflowPromptPair(workflow, prompt)
+        FilenameManager(
+            pair, pair.date_filename_nodes, pair.title_to_node, _NOW
+        ).adjust_output_directory("NewProject/NewTitle", "")
+        self.assertEqual(prompt["2"]["inputs"]["value"], "NewProject")
+        self.assertEqual(prompt["3"]["inputs"]["value"], "NewTitle")
+        self.assertEqual(
+            workflow["nodes"][1]["widgets_values_named"]["value"], "NewProject"
+        )
+        self.assertEqual(
+            workflow["nodes"][2]["widgets_values_named"]["value"], "NewTitle"
+        )
+        self.assertEqual(
+            workflow["nodes"][0]["widgets_values_named"]["filename_prefix"],
+            "%Project.value%/%Title.value%/%date:yyyyMMdd_hhmmss%",
+        )
+
     def test_adjust_output_directory_template_vars_already_matched(self):
         """模板变量值与 rel_dir 分段已匹配时不变"""
         workflow = {
@@ -3006,6 +3186,9 @@ class TestAdjustOutputDirectory(unittest.TestCase):
                     "widgets_values": [
                         "%Project.value%/%Title.value%/%date:yyyyMMdd_hhmmss%"
                     ],
+                    "widgets_values_named": {
+                        "filename_prefix": "%Project.value%/%Title.value%/%date:yyyyMMdd_hhmmss%"
+                    },
                 },
             ]
         }
@@ -3039,6 +3222,10 @@ class TestAdjustOutputDirectory(unittest.TestCase):
         # workflow widget 保留模板，变量间分隔符拍平并拼入 rel_dir 前缀
         self.assertEqual(
             workflow["nodes"][0]["widgets_values"][0],
+            "SingleDir/%Project.value%__%Title.value%__%date:yyyyMMdd_hhmmss%",
+        )
+        self.assertEqual(
+            workflow["nodes"][0]["widgets_values_named"]["filename_prefix"],
             "SingleDir/%Project.value%__%Title.value%__%date:yyyyMMdd_hhmmss%",
         )
         # 源节点值不被更新

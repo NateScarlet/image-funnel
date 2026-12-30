@@ -390,6 +390,31 @@ class TestFormatWorkflowPromptPair(unittest.TestCase):
         )
         self.assertEqual(prompt["11"]["inputs"]["text"], "blue_hair, (cat_ears:1.2)")
 
+    def test_reformats_named_widget_values(self) -> None:
+        """ComfyUI 0.50+ 按名称恢复控件：提示词重排也要写入 widgets_values_named"""
+        config = ModelFormatConfig.load()
+        config.models["animaPencilXL_v10.safetensors"] = "anima"
+        config.models["sdxlModel.safetensors"] = "sdxl"
+        config.save()
+
+        pair, workflow, _ = self._make_pair()
+        workflow["nodes"][0]["widgets_values_named"] = {
+            "text": "masterpiece, Blue_Hair"
+        }
+        workflow["nodes"][1]["widgets_values_named"] = {
+            "text": "blue hair, (cat ears:1.2)"
+        }
+        format_workflow_prompt_pair(pair)
+
+        self.assertEqual(
+            workflow["nodes"][0]["widgets_values_named"]["text"],
+            "masterpiece, blue hair",
+        )
+        self.assertEqual(
+            workflow["nodes"][1]["widgets_values_named"]["text"],
+            "blue_hair, (cat_ears:1.2)",
+        )
+
     def test_disabled_node_keeps_text(self) -> None:
         """disabled 节点完全跳过格式化。"""
         config = ModelFormatConfig.load()

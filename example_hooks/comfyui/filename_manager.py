@@ -18,6 +18,7 @@ from typing import Dict, List, Any, Optional, Tuple
 
 from .node_accessor import NodeAccessor
 from .prompt_locator import find_terminal_input, NodeInfo
+from .widget_values import set_widget_value
 
 # 扁平文件名主体的长度上限：目标目录之外的层级全部拍平进该主体，
 # 过长的前缀会让 ComfyUI 网页端无法处理（分支反复调整时尤其明显）
@@ -458,7 +459,7 @@ class FilenameManager:
                 if terminal_info and terminal_info.widgets_values:
                     for idx, val in enumerate(terminal_info.widgets_values):
                         if isinstance(val, str) and "%" in val:
-                            terminal_info.widgets_values[idx] = new_template
+                            set_widget_value(terminal_info, idx, new_template)
 
                 eval_val = self._evaluate_template_for_prompt(
                     new_template, prompt, original_val
@@ -474,7 +475,7 @@ class FilenameManager:
             if wf_src_info and wf_src_info.widgets_values:
                 for idx, val in enumerate(wf_src_info.widgets_values):
                     if isinstance(val, str):
-                        wf_src_info.widgets_values[idx] = new_val
+                        set_widget_value(wf_src_info, idx, new_val)
 
         return "；".join(duplicate_messages) if duplicate_messages else None
 
