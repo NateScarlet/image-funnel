@@ -3,7 +3,7 @@
 """「激活并确认 ComfyUI 接收页面」入口：``comfyui.focus <sid>``。
 
 只做两件事：把 ComfyUI 窗口带到前台，并通过 comfyui-nodes 的
-``GET /io.github.natescarlet/focus/{sid}`` 确认目标页面此刻是否在前台。
+``GET /api/io.github.natescarlet/focus/{sid}`` 确认目标页面此刻是否在前台。
 不读取图片、不发送工作流；``open_workflow`` 送达后复用同一份激活确认逻辑。
 
 确认状态随 websocket 连接销毁，因此每次调用都要重新查询；查询失败（404 / 网络 /
@@ -28,7 +28,7 @@ from .window import (
 )
 
 # comfyui-nodes 暴露的焦点状态查询路由（读取路径为 <route>/{sid}）
-FOCUS_ROUTE_PATH = "/io.github.natescarlet/focus"
+FOCUS_ROUTE_PATH = "/api/io.github.natescarlet/focus"
 
 # 目标窗口标题的硬编码子串；不做模糊匹配、前缀匹配或大小写归一化
 WINDOW_TITLE_SUBSTRING = "ComfyUI"

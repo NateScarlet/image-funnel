@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 from .focus import (
     DEFAULT_COMFYUI_URL,
-    FOCUS_ROUTE_PATH,
     FocusOutcome,
     FocusRequest,
     FocusState,
@@ -292,7 +291,8 @@ class TestQueryFocus(unittest.TestCase):
         self.assertIs(state.status, FocusStatus.FOCUSED)
         self.assertEqual(state.last_reported_title, "ComfyUI - 图")
         self.assertEqual(
-            captured["url"], f"http://127.0.0.1:8188{FOCUS_ROUTE_PATH}/abc"
+            captured["url"],
+            "http://127.0.0.1:8188/api/io.github.natescarlet/focus/abc",
         )
         self.assertEqual(captured["method"], "GET")
 
@@ -319,7 +319,8 @@ class TestQueryFocus(unittest.TestCase):
             query_focus("http://127.0.0.1:8188", "a b/c")
 
         self.assertEqual(
-            captured["url"], f"http://127.0.0.1:8188{FOCUS_ROUTE_PATH}/a%20b%2Fc"
+            captured["url"],
+            "http://127.0.0.1:8188/api/io.github.natescarlet/focus/a%20b%2Fc",
         )
 
     def test_404_is_unknown_but_does_not_raise(self):

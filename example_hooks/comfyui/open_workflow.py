@@ -3,7 +3,7 @@
 """
 「在工作流页面打开」钩子：读取选中图片内置的 ComfyUI 工作流，执行与复制增强一致的
 输出目录调整与提示词模型格式重排，然后连同按图片路径派生的名称 POST 到 comfyui-nodes
-扩展的 ``/io.github.natescarlet/open`` 路由，由最近连接的网页端直接打开，免去复制粘贴。
+扩展的 ``/api/io.github.natescarlet/open`` 路由，由最近连接的网页端直接打开，免去复制粘贴。
 送达成功后激活目标 ComfyUI 窗口，并用响应里返回的 sid 确认切到的是接收页面。
 
 经统一 runner 以「模块名回退直跑」方式启动（uv run runner.py comfyui.open_workflow），
@@ -33,7 +33,7 @@ from .png_metadata import load_prompt_and_workflow
 from .window import default_window_platform
 
 # comfyui-nodes 暴露的「在工作流页面打开」路由（与后端 OPEN_ROUTE_PATH 一致）
-OPEN_ROUTE_PATH = "/io.github.natescarlet/open"
+OPEN_ROUTE_PATH = "/api/io.github.natescarlet/open"
 
 # 目标 404：路由不存在，说明 comfyui-nodes 扩展未安装/未启用
 ROUTE_MISSING_ERROR = "目标 ComfyUI 未安装或未启用 comfyui-nodes 扩展（缺少该打开路由）"

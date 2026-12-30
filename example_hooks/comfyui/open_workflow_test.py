@@ -23,7 +23,6 @@ from .focus import FocusOutcome
 from .model_format import ModelFormatConfig
 from .open_workflow import (
     NO_COMFYUI_TAB_ERROR,
-    OPEN_ROUTE_PATH,
     ROUTE_MISSING_ERROR,
     UNREACHABLE_ERROR,
     OpenRequest,
@@ -397,7 +396,9 @@ class TestSendWorkflow(unittest.TestCase):
         with patch("urllib.request.urlopen", _urlopen):
             send_workflow(_make_request(r"C:\output\sub\image.png"), {"nodes": []})
 
-        self.assertEqual(captured["url"], f"http://127.0.0.1:8188{OPEN_ROUTE_PATH}")
+        self.assertEqual(
+            captured["url"], "http://127.0.0.1:8188/api/io.github.natescarlet/open"
+        )
         self.assertEqual(captured["method"], "POST")
         self.assertEqual(
             json.loads(captured["data"]),
