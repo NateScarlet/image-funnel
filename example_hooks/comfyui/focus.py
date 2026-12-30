@@ -123,18 +123,30 @@ def query_focus(comfyui_url: str, sid: str) -> FocusState:
     return _parse_focus_payload(payload)
 
 
-def _order_candidates(
+def _order_tier(
     windows: List[Window], last_reported_title: Optional[str]
 ) -> List[Window]:
-    """把标题精确匹配的窗口排到最前，其余保持枚举顺序。
-
-    标题只是优化：缺失或没有精确匹配时退化为纯枚举顺序。
-    """
+    """同一档内：精确标题匹配优先，其余保持枚举顺序。"""
     if last_reported_title is None:
         return windows
     matched = [window for window in windows if window.title == last_reported_title]
     rest = [window for window in windows if window.title != last_reported_title]
     return matched + rest
+
+
+def _order_candidates(
+    windows: List[Window], last_reported_title: Optional[str]
+) -> List[Window]:
+    """按「浏览器优先、档内标题精确匹配优先、其余保持 Z 序」排序候选窗口。
+
+    浏览器身份来自窗口所属进程；标题只是同档内的优化。last_reported_title 缺失时
+    仍按两档顺序尝试，档内退化为纯枚举顺序。
+    """
+    browsers = [window for window in windows if window.is_browser]
+    others = [window for window in windows if not window.is_browser]
+    return _order_tier(browsers, last_reported_title) + _order_tier(
+        others, last_reported_title
+    )
 
 
 def activate_and_confirm(

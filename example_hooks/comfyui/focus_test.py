@@ -237,6 +237,89 @@ class TestActivateAndConfirm(unittest.TestCase):
         self.assertEqual(platform.activated, [1])
         self.assertEqual(query.calls, [])
 
+    def test_browser_window_preferred_over_non_browser_even_when_title_matches(self):
+        """同名资源管理器/终端窗口即使标题与 last_reported_title 完全相等，浏览器窗口仍先尝试"""
+        explorer = Window(1, "ComfyUI", False)
+        browser = Window(2, "ComfyUI - Browser", True)
+        outcome, platform, _, _ = _activate(
+            [explorer, browser],
+            [
+                _state(FocusStatus.NOT_FOCUSED, "ComfyUI"),
+                _state(FocusStatus.FOCUSED),
+            ],
+        )
+
+        self.assertIs(outcome, FocusOutcome.CONFIRMED)
+        self.assertEqual(platform.activated, [browser.handle])
+
+    def test_browser_candidates_exhausted_then_non_browser_tried(self):
+        """浏览器候选全部确认失败后，仍按规则尝试非浏览器候选"""
+        browser = Window(1, "ComfyUI - Browser", True)
+        explorer = Window(2, "ComfyUI", False)
+        outcome, platform, _, _ = _activate(
+            [browser, explorer],
+            [
+                _state(FocusStatus.NOT_FOCUSED),
+                _state(FocusStatus.NOT_FOCUSED),
+                _state(FocusStatus.FOCUSED),
+            ],
+            attempts=1,
+        )
+
+        self.assertIs(outcome, FocusOutcome.CONFIRMED)
+        self.assertEqual(platform.activated, [browser.handle, explorer.handle])
+
+    def test_non_browser_fallback_preserves_title_match_then_z_order(self):
+        """回退到非浏览器档时，档内仍是精确标题匹配优先、其余保持 Z 序"""
+        browser = Window(1, "ComfyUI - Browser", True)
+        other = Window(2, "ComfyUI - Other", False)
+        exact = Window(3, "ComfyUI - Exact", False)
+        outcome, platform, _, _ = _activate(
+            [browser, other, exact],
+            [
+                _state(FocusStatus.NOT_FOCUSED, "ComfyUI - Exact"),
+                _state(FocusStatus.NOT_FOCUSED),
+                _state(FocusStatus.NOT_FOCUSED),
+                _state(FocusStatus.FOCUSED),
+            ],
+            attempts=1,
+        )
+
+        self.assertIs(outcome, FocusOutcome.CONFIRMED)
+        self.assertEqual(
+            platform.activated, [browser.handle, exact.handle, other.handle]
+        )
+
+    def test_browser_tier_preserves_title_match_then_z_order(self):
+        """浏览器档内：精确标题匹配优先，其余保持枚举（Z）序"""
+        browser_a = Window(1, "ComfyUI - A", True)
+        browser_b = Window(2, "ComfyUI - B", True)
+        outcome, platform, _, _ = _activate(
+            [browser_a, browser_b],
+            [
+                _state(FocusStatus.NOT_FOCUSED, "ComfyUI - B"),
+                _state(FocusStatus.FOCUSED),
+            ],
+        )
+
+        self.assertIs(outcome, FocusOutcome.CONFIRMED)
+        self.assertEqual(platform.activated, [browser_b.handle])
+
+    def test_missing_sid_activates_browser_before_non_browser(self):
+        """sid 缺失时仍按浏览器优先顺序激活候选"""
+        explorer = Window(1, "ComfyUI", False)
+        browser = Window(2, "ComfyUI - Browser", True)
+        platform = _FakePlatform([explorer, browser])
+        query = _ScriptedQuery([])
+        _, pause = _make_pause()
+
+        outcome = activate_and_confirm(
+            DEFAULT_COMFYUI_URL, None, platform, query, pause
+        )
+
+        self.assertIs(outcome, FocusOutcome.UNCONFIRMED)
+        self.assertEqual(platform.activated, [browser.handle, explorer.handle])
+
 
 class _FakeResponse:
     def __init__(self, body: bytes) -> None:

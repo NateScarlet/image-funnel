@@ -22,13 +22,28 @@ _SW_RESTORE = 9
 _VK_MENU = 0x12
 _KEYEVENTF_KEYUP = 0x0002
 
+# 读取进程可执行文件名所需的最小权限
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+# 内置浏览器进程可执行文件名（小写）；PWA 独立窗口随宿主浏览器进程命中
+_BROWSER_EXECUTABLES = {
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "chromium.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+}
+
 
 @dataclass(frozen=True)
 class Window:
-    """一个可见顶层窗口：句柄与枚举时刻的标题"""
+    """一个可见顶层窗口：句柄、枚举时刻的标题，以及是否属于浏览器进程"""
 
     handle: int
     title: str
+    is_browser: bool = False
 
 
 class WindowPlatform(Protocol):
@@ -59,6 +74,22 @@ class Win32WindowPlatform:
         user32.GetTopWindow.restype = wintypes.HWND
         user32.GetWindow.restype = wintypes.HWND
         user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.GetWindowThreadProcessId.argtypes = [
+            wintypes.HWND,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
 
     def windows(self, title_substring: str) -> List[Window]:
         """按 Z 序返回所有可见且标题包含 ``title_substring`` 的顶层窗口"""
@@ -68,7 +99,13 @@ class Win32WindowPlatform:
             if self._user32.IsWindowVisible(wintypes.HWND(hwnd)):
                 title = self._window_title(hwnd)
                 if title_substring in title:
-                    found.append(Window(handle=hwnd, title=title))
+                    found.append(
+                        Window(
+                            handle=hwnd,
+                            title=title,
+                            is_browser=self._is_browser_window(hwnd),
+                        )
+                    )
             hwnd = _hwnd_value(
                 self._user32.GetWindow(wintypes.HWND(hwnd), _GW_HWNDNEXT)
             )
@@ -125,6 +162,37 @@ class Win32WindowPlatform:
         user32 = self._user32
         user32.keybd_event(_VK_MENU, 0, 0, 0)
         user32.keybd_event(_VK_MENU, 0, _KEYEVENTF_KEYUP, 0)
+
+    def _is_browser_window(self, hwnd: int) -> bool:
+        """判断窗口所属进程是否为内置浏览器清单中的可执行文件"""
+        process_id = wintypes.DWORD(0)
+        self._user32.GetWindowThreadProcessId(
+            wintypes.HWND(hwnd), ctypes.byref(process_id)
+        )
+        if not process_id.value:
+            return False
+
+        process = self._kernel32.OpenProcess(
+            _PROCESS_QUERY_LIMITED_INFORMATION, False, process_id.value
+        )
+        if not process:
+            return False
+        try:
+            return self._is_browser_process(process)
+        finally:
+            self._kernel32.CloseHandle(process)
+
+    def _is_browser_process(self, process: Any) -> bool:
+        """读取进程可执行文件名并与内置浏览器清单匹配（忽略大小写）"""
+        size = wintypes.DWORD(260)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        ok = self._kernel32.QueryFullProcessImageNameW(
+            process, 0, buffer, ctypes.byref(size)
+        )
+        if not ok:
+            return False
+        name = buffer.value.rsplit("\\", 1)[-1].lower()
+        return name in _BROWSER_EXECUTABLES
 
 
 def default_window_platform() -> WindowPlatform:

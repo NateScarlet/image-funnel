@@ -44,6 +44,8 @@ class FakeUser32:
         self.key_events: List[int] = []
         self.bring_to_top_calls: List[int] = []
         self.attach_calls: List[Tuple[int, int, bool]] = []
+        # 窗口句柄 -> 进程 ID；未配置时使用 1000+handle 的稳定默认值
+        self.pid_by_window: dict[int, int] = {}
 
         self.GetTopWindow = _Func(self._top_window)
         self.GetWindow = _Func(self._get_window)
@@ -73,8 +75,17 @@ class FakeUser32:
     def _keybd_event(self, vk: int, _scan: int, _flags: int, _extra: int) -> None:
         self.key_events.append(vk)
 
-    def _get_window_thread_process_id(self, hwnd: Any, _pid: Any) -> int:
-        return 100 + _hwnd_value(hwnd)
+    def _get_window_thread_process_id(self, hwnd: Any, pid_out: Any) -> int:
+        handle = _hwnd_value(hwnd)
+        pid = self.pid_by_window.get(handle, 1000 + handle)
+        if pid_out is not None:
+            # 兼容 ctypes.byref 指针与普通对象两种替身形态
+            obj = getattr(pid_out, "_obj", pid_out)
+            if hasattr(obj, "value"):
+                obj.value = pid
+            elif hasattr(pid_out, "contents"):
+                pid_out.contents.value = pid
+        return 100 + handle
 
     def _bring_window_to_top(self, hwnd: Any) -> None:
         self.bring_to_top_calls.append(_hwnd_value(hwnd))
@@ -112,16 +123,44 @@ class FakeUser32:
 
 
 class FakeKernel32:
-    def __init__(self, current_thread: int = 1) -> None:
+    def __init__(
+        self,
+        current_thread: int = 1,
+        process_names: dict[int, str] | None = None,
+    ) -> None:
+        self._process_names = process_names or {}
         self.GetCurrentThreadId = _Func(lambda: current_thread)
+        self.OpenProcess = _Func(self._open_process)
+        self.CloseHandle = _Func(self._close_handle)
+        self.QueryFullProcessImageNameW = _Func(self._query_name)
+
+    def _open_process(self, _access: int, _inherit: bool, pid: int) -> int:
+        if pid in self._process_names:
+            return pid
+        return 0
+
+    def _close_handle(self, _handle: Any) -> bool:
+        return True
+
+    def _query_name(self, process: int, _flags: int, buffer: Any, _size: Any) -> int:
+        name = self._process_names.get(int(process))
+        if name is None:
+            return 0
+        buffer.value = name
+        return 1
 
 
 def _make_platform(
     windows: List[Tuple[int, str, bool]],
+    *,
+    process_names: dict[int, str] | None = None,
     **kwargs: Any,
 ) -> Tuple[Win32WindowPlatform, FakeUser32]:
     user32 = FakeUser32(windows, **kwargs)
-    return Win32WindowPlatform(user32, FakeKernel32()), user32
+    return (
+        Win32WindowPlatform(user32, FakeKernel32(process_names=process_names)),
+        user32,
+    )
 
 
 class TestMatchingWindows(unittest.TestCase):
@@ -158,6 +197,77 @@ class TestMatchingWindows(unittest.TestCase):
         platform, _ = _make_platform([(1, "记事本", True)])
 
         self.assertEqual(platform.windows("ComfyUI"), [])
+
+
+class TestBrowserWindowDetection(unittest.TestCase):
+
+    def test_marks_known_browser_process_window_as_browser(self):
+        """常见浏览器进程的窗口应被识别为浏览器窗口"""
+        user32 = FakeUser32([(1, "ComfyUI", True)])
+        user32.pid_by_window = {1: 42}
+        kernel32 = FakeKernel32(
+            process_names={42: r"C:\Program Files\Google\Chrome\Application\chrome.exe"}
+        )
+        platform = Win32WindowPlatform(user32, kernel32)
+
+        self.assertEqual(platform.windows("ComfyUI"), [Window(1, "ComfyUI", True)])
+
+    def test_pwa_window_is_recognized_by_host_browser_process(self):
+        """PWA 独立窗口按宿主浏览器进程识别"""
+        user32 = FakeUser32([(1, "ComfyUI", True)])
+        user32.pid_by_window = {1: 77}
+        kernel32 = FakeKernel32(
+            process_names={
+                77: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            }
+        )
+        platform = Win32WindowPlatform(user32, kernel32)
+
+        self.assertEqual(platform.windows("ComfyUI"), [Window(1, "ComfyUI", True)])
+
+    def test_non_browser_process_window_is_not_marked_as_browser(self):
+        """资源管理器等非浏览器进程窗口不应被识别为浏览器窗口"""
+        user32 = FakeUser32([(1, "ComfyUI", True)])
+        user32.pid_by_window = {1: 55}
+        kernel32 = FakeKernel32(process_names={55: r"C:\Windows\explorer.exe"})
+        platform = Win32WindowPlatform(user32, kernel32)
+
+        self.assertEqual(platform.windows("ComfyUI"), [Window(1, "ComfyUI", False)])
+
+    def test_browser_name_matching_is_case_insensitive(self):
+        """浏览器可执行文件名匹配应忽略大小写"""
+        user32 = FakeUser32([(1, "ComfyUI", True)])
+        user32.pid_by_window = {1: 88}
+        kernel32 = FakeKernel32(
+            process_names={88: r"C:\Program Files\Mozilla Firefox\FIREFOX.EXE"}
+        )
+        platform = Win32WindowPlatform(user32, kernel32)
+
+        self.assertEqual(platform.windows("ComfyUI"), [Window(1, "ComfyUI", True)])
+
+    def test_recognizes_all_builtin_browser_executables(self):
+        """内置清单中的常见浏览器都应被识别"""
+        names = [
+            "chrome.exe",
+            "msedge.exe",
+            "firefox.exe",
+            "chromium.exe",
+            "brave.exe",
+            "vivaldi.exe",
+            "opera.exe",
+        ]
+        for index, name in enumerate(names, start=1):
+            with self.subTest(name=name):
+                user32 = FakeUser32([(index, "ComfyUI", True)])
+                user32.pid_by_window = {index: 100 + index}
+                kernel32 = FakeKernel32(
+                    process_names={100 + index: f"C:\\Browsers\\{name}"}
+                )
+                platform = Win32WindowPlatform(user32, kernel32)
+                self.assertEqual(
+                    platform.windows("ComfyUI"),
+                    [Window(index, "ComfyUI", True)],
+                )
 
 
 class TestActivateWindow(unittest.TestCase):
