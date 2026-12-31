@@ -24,6 +24,7 @@ from .danbooru_data import (
     COMPILED_TAGS_FILENAME,
     COMPILE_SCRIPT_HINT,
     SOURCE_DOWNLOAD_HINT,
+    SourceTagViews,
     compile_dataset,
     default_compile_data_dir,
     find_cooc_source,
@@ -31,8 +32,11 @@ from .danbooru_data import (
     has_compiled_dataset,
     load_compiled_cooc,
     load_compiled_tags,
+    open_vector_cache,
+    read_source_tags,
     resolve_danbooru_data_dir,
     resolve_image_funnel_data_dir,
+    tag_text_views,
 )
 from .danbooru_embedding import (
     COMPILED_EMBEDDINGS_FILENAME,
@@ -757,6 +761,274 @@ class TestEmbeddingPromotion(unittest.TestCase):
         self.assertTrue((self.output / COMPILED_EMBEDDINGS_FILENAME).is_file())
         self.assertFalse(staging.exists())
         self.assertTrue(has_compiled_dataset(self.output))
+
+
+def _write_compile_source(
+    root: Path,
+    tags: List[dict[str, str]],
+    cooc: List[Tuple[str, str, int]],
+) -> None:
+    """写入编译脚本读取的最小源数据（tags CSV + 共现 parquet）。"""
+    import csv as csv_mod
+    import pyarrow as pa  # pyright: ignore[reportMissingTypeStubs]
+    import pyarrow.parquet as pq  # pyright: ignore[reportMissingTypeStubs]
+
+    pa_mod = cast(Any, pa)
+    pq_mod = cast(Any, pq)
+    fieldnames = ["name", "cn_name", "wiki", "post_count", "category", "nsfw"]
+    with open(root / "tags_enhanced.csv", "w", encoding="utf-8", newline="") as f:
+        writer = csv_mod.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(tags)
+    table = pa_mod.table(
+        {
+            "tag_a": pa_mod.array([a for a, _, _ in cooc], type=pa_mod.string()),
+            "tag_b": pa_mod.array([b for _, b, _ in cooc], type=pa_mod.string()),
+            "count": pa_mod.array([c for _, _, c in cooc], type=pa_mod.int32()),
+        }
+    )
+    pq_mod.write_table(table, root / "cooccurrence_clean.parquet")
+
+
+class TestOpenVectorCacheAlignment(unittest.TestCase):
+    """行文本索引的选择：旧 tags 与向量不同次编译时不得被信任。"""
+
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp())
+        self.source = self.tmp_dir / "source"
+        self.source.mkdir()
+        self.out = self.tmp_dir / "out"
+        self.rows_v1 = [
+            {
+                "name": "1girl",
+                "cn_name": "一个女孩",
+                "wiki": "A girl.",
+                "post_count": "10",
+                "category": "0",
+                "nsfw": "0",
+            },
+            {
+                "name": "white_hair",
+                "cn_name": "白发",
+                "wiki": "White hair.",
+                "post_count": "5",
+                "category": "0",
+                "nsfw": "0",
+            },
+        ]
+        # 新源只是换序，行数不变；旧 tags 行数会与手动接管的新向量一致
+        self.rows_v2 = [self.rows_v1[1], self.rows_v1[0]]
+        _write_compile_source(self.source, self.rows_v1, [])
+        compile_dataset(self.source, self.out, FakeTagEmbeddingSource())
+        self.tags_path = self.out / COMPILED_TAGS_FILENAME
+        self.embeddings_path = self.out / COMPILED_EMBEDDINGS_FILENAME
+        csv_path = self.source / "tags_enhanced.csv"
+        self.views_v1 = tag_text_views(read_source_tags(csv_path))
+        _write_compile_source(self.source, self.rows_v2, [])
+        self.views_v2 = tag_text_views(read_source_tags(csv_path))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _source(self, mtime_ns: int) -> SourceTagViews:
+        return SourceTagViews(self.views_v2, mtime_ns)
+
+    def _set_times(self, tags_mtime_ns: int) -> None:
+        base = 1_700_000_000_000_000_000
+        os.utime(self.embeddings_path, ns=(base, base))
+        os.utime(self.tags_path, ns=(tags_mtime_ns, tags_mtime_ns))
+
+    def test_same_compile_tags_are_trusted(self) -> None:
+        base = 1_700_000_000_000_000_000
+        # 正常编译先写向量再写 tags：tags 不早于向量，是同一批产物
+        self._set_times(base + 1_000_000)
+        cache = open_vector_cache(self.out, self._source(base - 1_000_000))
+        assert cache is not None
+        self.assertEqual(cache.views, self.views_v1)
+
+    def test_stale_tags_with_same_row_count_are_not_trusted(self) -> None:
+        base = 1_700_000_000_000_000_000
+        # 手动接管后 tags 还是上一版：行数碰巧相等，但修改时间早于向量
+        self._set_times(base - 1_000_000)
+        cache = open_vector_cache(self.out, self._source(base - 1_000_000))
+        assert cache is not None
+        self.assertEqual(cache.views, self.views_v2)
+
+    def test_source_newer_than_vectors_is_not_trusted(self) -> None:
+        base = 1_700_000_000_000_000_000
+        self._set_times(base - 1_000_000)
+        cache = open_vector_cache(self.out, self._source(base + 1_000_000))
+        self.assertIsNone(cache)
+
+    def test_zero_source_mtime_is_not_trusted(self) -> None:
+        base = 1_700_000_000_000_000_000
+        self._set_times(base - 1_000_000)
+        cache = open_vector_cache(self.out, self._source(0))
+        self.assertIsNone(cache)
+
+
+class TestRerunAfterManualVectorPromotion(unittest.TestCase):
+    """手动接管向量产物后重跑：应复用已有向量，并把标签与共现产物同步到新源。"""
+
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp())
+        self.source = self.tmp_dir / "source"
+        self.source.mkdir()
+        self.data_root = self.tmp_dir / "if-root"
+        self.out = self.data_root / "danbooru"
+        self.script = Path(__file__).resolve().parents[1] / "compile_danbooru_data.py"
+        env = dict(os.environ)
+        env["IMAGE_FUNNEL_DATA_DIR"] = str(self.data_root)
+        env.pop("DANBOORU_DATA_DIR", None)
+        self.env = env
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _write_source(
+        self,
+        tags: List[dict[str, str]],
+        cooc: List[Tuple[str, str, int]],
+    ) -> None:
+        _write_compile_source(self.source, tags, cooc)
+
+    def _run(self, embedding_url: str) -> Any:
+        import subprocess
+        import sys
+
+        return cast(
+            Any,
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(self.script),
+                    str(self.source),
+                    "--embedding-provider-url",
+                    embedding_url,
+                ],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                env=self.env,
+                timeout=180,
+            ),
+        )
+
+    def test_rerun_reuses_vectors_when_tags_lags_behind_embeddings(self) -> None:
+        """接管失败后旧 tags 与手动替换的新 embeddings 行数不同，重跑仍应复用向量。"""
+        v1 = [
+            {
+                "name": "1girl",
+                "cn_name": "一个女孩",
+                "wiki": "A girl.",
+                "post_count": "10",
+                "category": "0",
+                "nsfw": "0",
+            },
+            {
+                "name": "white_hair",
+                "cn_name": "白发",
+                "wiki": "White hair.",
+                "post_count": "5",
+                "category": "0",
+                "nsfw": "0",
+            },
+        ]
+        v2 = v1 + [
+            {
+                "name": "solo",
+                "cn_name": "单人",
+                "wiki": "Solo.",
+                "post_count": "3",
+                "category": "0",
+                "nsfw": "0",
+            }
+        ]
+        with stub_embedding_server() as url:
+            self._write_source(v1, [("1girl", "white_hair", 2)])
+            first = self._run(url)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            old_tags_bytes = (self.out / COMPILED_TAGS_FILENAME).read_bytes()
+            old_cooc_bytes = (self.out / COMPILED_COOC_FILENAME).read_bytes()
+
+            # 源新增 solo：这次编译产出的 embeddings 是新源的，但 tags/cooc 仍旧
+            self._write_source(
+                v2,
+                [("1girl", "white_hair", 2), ("1girl", "solo", 1)],
+            )
+            second = self._run(url)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            # 模拟「接管失败 → 用户手动删除旧 embeddings.bin 并重命名 .new」后的磁盘状态
+            (self.out / COMPILED_TAGS_FILENAME).write_bytes(old_tags_bytes)
+            (self.out / COMPILED_COOC_FILENAME).write_bytes(old_cooc_bytes)
+            # 源文件早于向量产物，说明 embeddings 是在当前源版本上生成的
+            os.utime(
+                self.source / "tags_enhanced.csv",
+                (1_700_000_000, 1_700_000_000),
+            )
+
+            third = self._run(url)
+        self.assertEqual(third.returncode, 0, third.stderr)
+        out = (cast(str, third.stdout) or "") + (cast(str, third.stderr) or "")
+        self.assertIn("复用旧向量", out)
+        # 不得重新走全量视图生成或逐条补生成
+        self.assertNotIn("标签向量 tag 视图进度", out)
+        self.assertNotIn("标签向量 tag 视图新增进度", out)
+        self.assertFalse(staged_embeddings_path(self.out).exists())
+
+        records = load_compiled_tags(self.out / COMPILED_TAGS_FILENAME)
+        self.assertEqual([r.tag for r in records], ["1girl", "white_hair", "solo"])
+        cooc = load_compiled_cooc(self.out / COMPILED_COOC_FILENAME)
+        self.assertEqual(cooc.n_nodes, 3)
+        # 新源的共现边（solo 与 1girl）已进入产物
+        self.assertEqual(cooc.aggregate({0}), {1: 2, 2: 1})
+
+    def test_rerun_refuses_source_newer_than_vectors(self) -> None:
+        """源在向量生成后又被改动时无法确认行文本对齐：不得复用旧向量。"""
+        v1 = [
+            {
+                "name": "1girl",
+                "cn_name": "一个女孩",
+                "wiki": "A girl.",
+                "post_count": "10",
+                "category": "0",
+                "nsfw": "0",
+            }
+        ]
+        v2 = v1 + [
+            {
+                "name": "white_hair",
+                "cn_name": "白发",
+                "wiki": "White hair.",
+                "post_count": "5",
+                "category": "0",
+                "nsfw": "0",
+            }
+        ]
+        with stub_embedding_server() as url:
+            self._write_source(v1, [])
+            first = self._run(url)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            old_tags_bytes = (self.out / COMPILED_TAGS_FILENAME).read_bytes()
+            # 先让新向量按 v2 生成（2 行），再让 tags.bin 退回上一次的旧版本（1 行）
+            self._write_source(v2, [])
+            second = self._run(url)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            (self.out / COMPILED_TAGS_FILENAME).write_bytes(old_tags_bytes)
+            # 随后源文本再次更新（行数仍为 2 但 wiki 变了）
+            v3 = [dict(v2[0], wiki="A girl with new wiki."), v2[1]]
+            self._write_source(v3, [])
+            source_path = self.source / "tags_enhanced.csv"
+            os.utime(source_path, (1_800_000_000, 1_800_000_000))
+            os.utime(
+                self.out / COMPILED_EMBEDDINGS_FILENAME,
+                (1_700_000_000, 1_700_000_000),
+            )
+            third = self._run(url)
+        self.assertEqual(third.returncode, 0, third.stderr)
+        out = (cast(str, third.stdout) or "") + (cast(str, third.stderr) or "")
+        self.assertNotIn("复用旧向量", out)
+        self.assertIn("标签向量 tag 视图进度", out)
 
 
 if __name__ == "__main__":

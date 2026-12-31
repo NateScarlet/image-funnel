@@ -28,7 +28,8 @@
   并提示「配置嵌入服务」或「--no-embedding 跳过向量」两条出路。
 - 向量产物先写 embeddings.bin.new 再原子重命名接管：正式产物被常驻补全进程
   mmap 占用而无法覆盖时，已生成的向量完整保留在 .new 文件里，退出 image-funnel
-  后手动重命名即可生效，不必重新生成。
+  后手动重命名即可生效，不必重新生成。重命名后直接重跑本脚本会复用这份向量
+  并同步 tags.bin 与 cooc.bin，无需先删除它们。
 - 源数据更新后自动增量重编译：旧产物即缓存，探测确认当前端点能复现旧向量后，
   文本未变的直接搬旧向量，只把新增/改动的文本发给接口（实测全量 48 分钟 → 22 秒）。
 - 没有嵌入向量服务也能编译：用 --no-embedding 只产出字面匹配所需的
@@ -60,11 +61,14 @@ from comfyui.danbooru_data import (  # noqa: E402
     COMPILED_EMBEDDINGS_FILENAME,
     COMPILED_TAGS_FILENAME,
     SOURCE_DOWNLOAD_HINT,
+    SourceTagViews,
     compile_dataset,
     default_compile_data_dir,
     find_cooc_source,
     find_tags_source,
     open_vector_cache,
+    read_source_tags,
+    tag_text_views,
 )
 from comfyui.danbooru_embedding import (  # noqa: E402
     DEFAULT_COMPILE_PROVIDER_URL,
@@ -179,7 +183,12 @@ def main() -> None:
         print(f"嵌入端点: {endpoint.url}（model={endpoint.model}）")
         # 已有产物即缓存：探测确认当前端点能复现旧向量后，未变文本直接搬旧向量，
         # 只把新增/改动的文本发给接口
-        cache = open_vector_cache(output_dir)
+        # 源标签三视图与源文件时间用于「手动接管向量后 tags.bin 尚未同步」时的对齐
+        source_tag_views = SourceTagViews(
+            tag_text_views(read_source_tags(tags_src)),
+            tags_src.stat().st_mtime_ns,
+        )
+        cache = open_vector_cache(output_dir, source_tag_views)
         if cache is None:
             embedding_source: TagEmbeddingSource = OpenAITagEmbeddingSource(
                 OpenAIEmbeddingClient(endpoint),

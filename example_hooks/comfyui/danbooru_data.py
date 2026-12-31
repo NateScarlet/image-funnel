@@ -192,6 +192,13 @@ class SourceTagRow:
     cn_aliases_norm: Tuple[str, ...]
 
 
+def tag_text_views(
+    rows: Sequence["SourceTagRow | CompiledTagRecord"],
+) -> List[Tuple[str, str, str]]:
+    """投影出嵌入三视图文本（tag / cn_name / wiki），顺序与标签行一致。"""
+    return [(row.tag, row.cn_name, row.wiki) for row in rows]
+
+
 def normalize_literal(text: str) -> str:
     """字面匹配用归一化：小写、下划线转空格、折叠空白。"""
     return " ".join(text.replace("_", " ").lower().split())
@@ -427,7 +434,7 @@ def compile_dataset(
     pairs = read_source_cooc(cooc_src)
     offsets, neighbors, counts = build_cooc_arrays([r.tag for r in rows], pairs)
     # 向量先算完：嵌入接口不可用时在此抛出，磁盘上不留半成品
-    matrices = embedding_source.build([(r.tag, r.cn_name, r.wiki) for r in rows])
+    matrices = embedding_source.build(tag_text_views(rows))
 
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -450,24 +457,48 @@ def compile_dataset(
     )
 
 
-def open_vector_cache(data_dir: str | Path) -> Optional[TagVectorCache]:
+@dataclass(frozen=True)
+class SourceTagViews:
+    """当前源数据的标签三视图与标签源文件修改时间（用于确认向量行文本对齐）。"""
+
+    views: Sequence[Tuple[str, str, str]]
+    mtime_ns: int
+
+    def is_not_newer_than(self, artifact_mtime_ns: int) -> bool:
+        """源文件不晚于产物才可能对齐；缺少有效时间（<=0）无法确认，视为不安全。"""
+        return self.mtime_ns > 0 and artifact_mtime_ns >= self.mtime_ns
+
+
+def open_vector_cache(
+    data_dir: str | Path,
+    source: SourceTagViews,
+) -> Optional[TagVectorCache]:
     """打开已有产物作为向量复用候选；不可用时返回 None（调用方退化为全量生成）。
 
-    旧标签表与旧向量产物行数必须一致，否则说明两者不是同一次编译的产物，
-    复用会错位——宁可不复用。
+    tags.bin 只有在行数与向量一致、且不早于 embeddings.bin 时才作为行文本索引：
+    正常编译先写向量再写 tags，手动接管后没同步的旧 tags 时间更早，不能被当成
+    新向量的行文本。此时退到当前源数据的标签三视图，条件是行数与向量一致且源标签
+    文件不晚于向量产物；都不满足则不复用。时间戳只是对齐的必要条件，不是内容证明。
     """
     root = Path(data_dir)
     tags_path = root / COMPILED_TAGS_FILENAME
     embeddings_path = root / COMPILED_EMBEDDINGS_FILENAME
-    if not tags_path.is_file() or not embeddings_path.is_file():
+    if not embeddings_path.is_file():
         return None
-    records = load_compiled_tags(tags_path)
+    embeddings_mtime_ns = embeddings_path.stat().st_mtime_ns
     matrix = load_compiled_embeddings(embeddings_path)
-    if len(records) != matrix.n_rows:
-        return None
-    return TagVectorCache(
-        [(record.tag, record.cn_name, record.wiki) for record in records], matrix
-    )
+    if tags_path.is_file():
+        records = load_compiled_tags(tags_path)
+        if (
+            len(records) == matrix.n_rows
+            and tags_path.stat().st_mtime_ns >= embeddings_mtime_ns
+        ):
+            return TagVectorCache(tag_text_views(records), matrix)
+    if len(source.views) == matrix.n_rows and source.is_not_newer_than(
+        embeddings_mtime_ns
+    ):
+        return TagVectorCache(source.views, matrix)
+    return None
 
 
 def _write_and_promote_embeddings(
@@ -499,8 +530,10 @@ def _write_and_promote_embeddings(
             f"已生成的向量完整保留在: {staging}（不会丢弃，无需重新生成）\n"
             "请先退出 image-funnel，然后手动重命名使其生效：\n"
             f'  move "{staging}" "{embeddings_out}"\n'
-            "本次编译未改动 tags.bin 与 cooc.bin（保持与既有向量一致）；"
-            "若源数据与上次编译不同，重命名后请重跑本脚本同步标签与共现产物。"
+            "本次编译未改动 tags.bin 与 cooc.bin（保持与既有向量一致）。\n"
+            "重命名后直接重跑本脚本即可：会复用这份已生成的向量，"
+            "并自动把 tags.bin 与 cooc.bin 同步到当前源数据，无需删除它们；"
+            "若源数据在上次编译后又被改动，重跑时会重新生成向量。"
         ) from e
 
 
