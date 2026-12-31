@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.12.0](https://github.com/NateScarlet/image-funnel/compare/v1.11.0...v1.12.0) (2026-12-31)
+
+
+### Features
+
+* **directory-navigation:** add progressive server-side directory navigation ([887088f](https://github.com/NateScarlet/image-funnel/commit/887088fb9890972a2b9bd07cfc7940992e23b5fd)), closes [#234](https://github.com/NateScarlet/image-funnel/issues/234)
+* **example-hooks/comfyui:** cap /remix variant expansion per instruction ([5a2be7f](https://github.com/NateScarlet/image-funnel/commit/5a2be7fa9db9d829d94ac823718bf122a54f0a21)), closes [#227](https://github.com/NateScarlet/image-funnel/issues/227)
+* **sentry:** report server errors with context and distinct fingerprints ([3d2bccf](https://github.com/NateScarlet/image-funnel/commit/3d2bccf9dfaefa409068a98a7c2edbdcb85dd6a4)), closes [#224](https://github.com/NateScarlet/image-funnel/issues/224)
+* **session:** group similarity reorder by shared changed blocks ([43f2045](https://github.com/NateScarlet/image-funnel/commit/43f2045f1ef2cc2cca4d40f214b282b4143bfa0d)), closes [#221](https://github.com/NateScarlet/image-funnel/issues/221)
+* **session:** reorder current round by image similarity ([841cdd8](https://github.com/NateScarlet/image-funnel/commit/841cdd8d7f63d099e49ae270d5dfd54888b192e1)), closes [#220](https://github.com/NateScarlet/image-funnel/issues/220)
+* **telemetry:** attribute mark latency to load, decode, decision and request phases ([a4d438d](https://github.com/NateScarlet/image-funnel/commit/a4d438d5cecc47edfd08ae4178dfd2d643d87052)), closes [#226](https://github.com/NateScarlet/image-funnel/issues/226)
+* **training-samples:** add baseline migration for archived samples ([4dbc72b](https://github.com/NateScarlet/image-funnel/commit/4dbc72b38039f7cd7a8db66b8659c1d633222a18))
+
+
+### Bug Fixes
+
+* **directory-navigation:** should keep display-only child directories out of main navigation ([9c388c4](https://github.com/NateScarlet/image-funnel/commit/9c388c42b4c6a0419500e657ebb3f02f96bf54d9)), closes [#238](https://github.com/NateScarlet/image-funnel/issues/238)
+* **example-hooks/comfyui:** should ignore seed changes on unselected switch branches ([3bf7579](https://github.com/NateScarlet/image-funnel/commit/3bf7579a8db353779dd62c50a10780d722f4d87b)), closes [#228](https://github.com/NateScarlet/image-funnel/issues/228)
+* **example-hooks/comfyui:** should prefer browser windows for focus confirmation ([92a45ff](https://github.com/NateScarlet/image-funnel/commit/92a45ff8a6c8df7d2e0bc8f701038143c4701c7c)), closes [#241](https://github.com/NateScarlet/image-funnel/issues/241)
+* **example-hooks/comfyui:** should sync widgets_values_named when writing workflow widgets ([5e78067](https://github.com/NateScarlet/image-funnel/commit/5e780676289afaa426c4e5b22a022df8876efbea)), closes [#240](https://github.com/NateScarlet/image-funnel/issues/240)
+* **example-hooks/comfyui:** should update existing formatted prompt tag in place ([f3a05a0](https://github.com/NateScarlet/image-funnel/commit/f3a05a0567b755587cc62f6ea6d97578df889410)), closes [#233](https://github.com/NateScarlet/image-funnel/issues/233)
+* **example-hooks/danbooru:** reuse vectors and sync tags after manual takeover ([865c6b4](https://github.com/NateScarlet/image-funnel/commit/865c6b47553e22fc2286cd2d289594c9b1a61d35))
+* **example-hooks:** should use /api-prefixed comfyui-nodes routes ([f948d45](https://github.com/NateScarlet/image-funnel/commit/f948d45cb256b4c96a3d4a631b67336fdc79a349)), closes [#239](https://github.com/NateScarlet/image-funnel/issues/239)
+* **frontend:** should dismiss non-urgent notification toasts when marking an image ([7c7e8d3](https://github.com/NateScarlet/image-funnel/commit/7c7e8d34dedb8e0dfb11eb2ef54002884ffa0a63)), closes [#232](https://github.com/NateScarlet/image-funnel/issues/232)
+* **frontend:** should record first directory navigation position on session entry ([06d136f](https://github.com/NateScarlet/image-funnel/commit/06d136fb65141a9c68c2c5ede2a31369a7857e0c)), closes [#237](https://github.com/NateScarlet/image-funnel/issues/237)
+* **frontend:** should show directory search box while more pages exist ([4de207d](https://github.com/NateScarlet/image-funnel/commit/4de207de9dd490dbeeb9eed9de592ac6d89b5de9)), closes [#222](https://github.com/NateScarlet/image-funnel/issues/222)
+* **notification:** should converge concurrent mark-as-read without version conflict ([84f5f53](https://github.com/NateScarlet/image-funnel/commit/84f5f53b84c1d2da141bf69d970252c2c679f51b)), closes [#230](https://github.com/NateScarlet/image-funnel/issues/230)
+* **session:** should list only kept images counted by stats ([d28675b](https://github.com/NateScarlet/image-funnel/commit/d28675bf90e8fe9e67fd67c44fa6772ad9a00563)), closes [#218](https://github.com/NateScarlet/image-funnel/issues/218)
+* should hint at a running instance when the port is occupied ([1d911b5](https://github.com/NateScarlet/image-funnel/commit/1d911b5d6c8d0cbec5bcfd78513818bb31c78c00)), closes [#225](https://github.com/NateScarlet/image-funnel/issues/225)
+* should retry trash history rename while a file handle is open ([77049a3](https://github.com/NateScarlet/image-funnel/commit/77049a30d7ab13aa58c3772655eef3b25984dd1d)), closes [#223](https://github.com/NateScarlet/image-funnel/issues/223)
+* **trash:** should wait for in-flight reads and retry when sweeping deleted histories ([c05a9f0](https://github.com/NateScarlet/image-funnel/commit/c05a9f0f797500b5ee72246a235be30725a52969)), closes [#229](https://github.com/NateScarlet/image-funnel/issues/229)
+
 ## [1.11.0](https://github.com/NateScarlet/image-funnel/compare/v1.10.0...v1.11.0) (2026-12-09)
 
 
